@@ -127,7 +127,7 @@ This repository contains our fork of HLSDK and restored source code for Half-Lif
 
 ##### RedHat/Fedora
 * Only for 32-bit engine on 64-bit x86 operating system:
-  * Install development tools: `$ sudo dnf install git gcc gcc-c++ glibc-devel.i686 SDL3-devel.i686 sdl2-compat-devel.i686 opus-devel.i686 freetype-devel.i686 bzip2-devel.i686 libvorbis-devel.i686 opusfile-devel.i686 libogg-devel.i686`.
+  * Install development tools: `$ sudo dnf install git gcc gcc-c++ glibc-devel.i686 SDL3-devel.i686 sdl2-compat-devel.i686 opus-devel.i686 freetype-devel.i686 bzip2-devel.i686 libvorbis-devel.i686 opusfile-devel.i686 libogg-devel.i686 libatomic.i686`.
   * Set PKG_CONFIG_PATH environment variable to point at 32-bit libraries: `$ export PKG_CONFIG_PATH=/usr/lib/pkgconfig`.
 
 * For 64-bit engine on 64-bit x86 and other non-x86 systems:
@@ -143,16 +143,17 @@ This repository contains our fork of HLSDK and restored source code for Half-Lif
 * Install [CMake](https://cmake.org/) (for some dependencies).
 
 * Clone this repostory: `$ git clone --recursive https://github.com/FWGS/xash3d-fwgs`.
+* Check out nanogl and gl4es, they aren't checked out by default: `$ git submodule update --init --checkout 3rdparty/nanogl 3rdparty/gl4es/gl4es`.
 
 #### iOS/iPadOS
 * Install Xcode from the appstore.
-* Install [Homebrew package manager](https://brew.sh).
 
-* Install build dependencies by running: `brew install python`.
-
-* Clone the SDL2 repo `$ git clone --recursive https://github.com/libsdl-org/SDL.git -b SDL2` and compile the iOS framework by navigating to SDL/Xcode/SDL and opening the Xcode project.
+* Clone the SDL3 repo `$ git clone https://github.com/libsdl-org/SDL.git` and build `SDL3.xcframework` with `$ xcodebuild -target SDL3.xcframework -configuration Release` in `SDL/Xcode/SDL`.
 
 * Clone this repository: `$ git clone --recursive https://github.com/FWGS/xash3d-fwgs`.
+* Check out nanogl, it isn't checked out by default: `$ git submodule update --init --checkout 3rdparty/nanogl`.
+
+* Checkout iOS dependencies: `$ git submodule update --init --checkout 3rdparty/zsign 3rdparty/openssl`
 
 ### Building
 #### Windows (Visual Studio)
@@ -176,10 +177,9 @@ To build you should clone [SDL](https://github.com/libsdl-org/SDL) from `SDL2` b
 
 #### iOS/iPadOS (MacOS only)
 0) (optional) Examine which build options are available: `./waf --help`.
-1) Configure build: `./waf configure --ios --enable-bundled-deps --sdl2 (path/to/SDL2.framework)`, set `--ios-simulator` instead of `--ios` if you want to build for simulator.
-2) Compile `./waf build`.
-3) Navigate to `build` and copy your compiled SDL2.framework there, then add your game dylibs to `build/ios/libs/(gamedir)/(dlls/cl_dlls)`(You can also run `scripts/ios/buildhlsdk.sh` instead to automatically create an ipa with hlsdk dylibs)
-4) Run `scripts/ios/createipa.sh` to create an installable ipa
+1) Copy your compiled SDL3.xcframework to the repository's root directory
+2) Add your game dylibs to `build/ios/libs/(gamedir)/(dlls/cl_dlls)` if desired (`scripts/ios/buildhlsdk.sh` builds hlsdk and puts its dylibs there)
+3) Open the xcode project in `ios` and build it, an ipa file will be created at build/xash3d.ipa if successful
 
 ### Running tests
 

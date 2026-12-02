@@ -40,7 +40,6 @@ static void Host_SetState( host_state_t newState, qboolean clearNext )
 
 static void Host_SetNextState( host_state_t nextState )
 {
-	ASSERT( GameState->curstate == STATE_RUNFRAME );
 	GameState->nextstate = nextState;
 }
 
@@ -153,6 +152,7 @@ static void Host_RunFrame( double time )
 	// at this time, we don't need to get events from OS on dedicated
 #if !XASH_DEDICATED
 	Platform_RunEvents();
+	VID_UpdateWindowInsets();
 #endif // XASH_DEDICATED
 
 	// engine main frame

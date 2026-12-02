@@ -282,6 +282,12 @@ typedef enum bugcomp_e
 
 	// keep platform text input enabled during gameplay, for mods that read text events on their own
 	BUGCOMP_ALWAYS_ENABLE_TEXT_INPUT = BIT( 5 ),
+
+	// keep BSP texture names in their original case, like in GoldSrc
+	BUGCOMP_PRESERVE_TEXTURE_NAME_CASE = BIT( 6 ),
+
+	// don't split key bindings by semicolon, like in GoldSrc
+	BUGCOMP_BIND_NOSPLIT = BIT( 7 ),
 } bugcomp_t;
 
 typedef struct host_parm_s
@@ -304,6 +310,7 @@ typedef struct host_parm_s
 
 	host_redirect_t rd; // remote console
 
+	float window_insets[4]; // safe area insets: left, top, right, bottom fractions of the window
 	void   *hWnd;          // main window
 
 	// command line parms
@@ -409,7 +416,7 @@ void FS_Init( void );
 void FS_Shutdown( void );
 void *FS_GetNativeObject( const char *obj );
 int FS_Close( file_t *file );
-search_t *FS_Search( const char *pattern, int caseinsensitive, int gamedironly )
+search_t *FS_Search( const char *pattern, int caseinsensitive, int search_flags )
 	MALLOC_LIKE( _Mem_Free, 1 ) WARN_UNUSED_RESULT;
 file_t *FS_Open( const char *filepath, const char *mode, qboolean gamedironly )
 	MALLOC_LIKE( FS_Close, 1 ) WARN_UNUSED_RESULT;
@@ -706,6 +713,7 @@ int CSCR_LoadDefaultCVars( const char *scriptfilename );
 // hpak.c
 //
 const char *COM_ResourceTypeFromIndex( int index );
+qboolean COM_ResourceTypeSupported( int type );
 const char *COM_DownloadCachePath( char *buf, size_t size, const char *path, qboolean incomplete );
 void HPAK_Init( void );
 qboolean HPAK_GetDataPointer( const char *filename, struct resource_s *pRes, byte **buffer, int *size );
@@ -832,6 +840,7 @@ byte *LZSS_Compress( byte *pInput, int inputLength, uint *pOutputSize );
 uint LZSS_Decompress( const byte *pInput, byte *pOutput, size_t input_len, size_t output_len );
 void GL_FreeImage( const char *name );
 void VID_Init( void );
+void VID_UpdateWindowInsets( void );
 void UI_SetActiveMenu( qboolean fActive );
 void UI_ShowConnectionWarning( void );
 void Cmd_Null_f( void );

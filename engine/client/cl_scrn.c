@@ -886,10 +886,15 @@ void SCR_VidInit( void )
 		gameui.globals->scrHeight = refState.height;
 	}
 
+	// FIXME: while the engine uses clgame.scrInfo for its 2D drawing, call this here.
+	// Remove when clgame.scrInfo is refactored out.
+	CL_GetScreenInfo( NULL );
+
 	// notify vgui about screen size change
 	if( clgame.hInstance )
 	{
-		VGui_Startup( refState.width, refState.height );
+		// do not pass client library here, it's only passed once after loading
+		VGui_Startup( NULL, refState.width, refState.height );
 	}
 
 	CL_ClearSpriteTextures(); // now all hud sprites are invalid

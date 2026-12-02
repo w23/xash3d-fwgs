@@ -220,7 +220,12 @@ NET_QueryServerByAddress
 void NET_QueryServerByAddress( netadr_t adr, connprotocol_t proto )
 {
 	if( proto == PROTO_GOLDSRC )
+	{
+#if !XASH_DEDICATED
+		CL_ServerQueryTrack( adr );
+#endif
 		Netchan_OutOfBand( NS_CLIENT, adr, sizeof( A2S_GOLDSRC_INFO ), (const byte *)A2S_GOLDSRC_INFO ); // includes null terminator
+	}
 	else
 		Netchan_OutOfBandPrint( NS_CLIENT, adr, A2A_INFO " %i", PROTOCOL_VERSION );
 }
@@ -262,7 +267,7 @@ static int NET_ParseMasterStaticBody( const byte *body, size_t size )
 		if( adr.port == 0 )
 			adr.port = MSG_BigShort( PORT_SERVER );
 
-		NET_QueryServerByAddress( adr, gs );
+		NET_QueryServerByAddress( adr, gs ? PROTO_GOLDSRC : PROTO_CURRENT );
 		count++;
 	}
 

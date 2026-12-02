@@ -546,6 +546,18 @@ typedef struct bandwidth_test_s
 	qboolean failed;  // if bandwidth test has been failed
 } bandwidth_test_t;
 
+#define SERVER_QUERY_BUCKETS 256
+#define SERVER_QUERY_TIMEOUT 10.0
+
+// outstanding GoldSrc server browser query
+typedef struct server_query_s
+{
+	struct server_query_s *next;
+	netadr_t adr;
+	double expire_time;
+	qboolean challenged;
+} server_query_t;
+
 typedef struct
 {
 	connstate_t	state;
@@ -654,6 +666,10 @@ typedef struct
 	int extensions;
 
 	netadr_t serveradr;
+
+	// GoldSrc server browser queries waiting for an answer
+	server_query_t *server_queries[SERVER_QUERY_BUCKETS];
+	double server_queries_cleanup_time;
 
 	// do we accept utf8 as input
 	qboolean accept_utf8;
@@ -801,6 +817,7 @@ void CL_ClearState( void );
 void CL_SetCheatState( qboolean multiplayer, qboolean allow_cheats );
 void CL_SendGoldSrcConnectPacket( netadr_t adr, int challenge, const void *ticket, size_t ticketlen );
 void CL_NotifyServerListResponse( void );
+void CL_ServerQueryTrack( netadr_t adr );
 qboolean CL_NetRequestSend( net_request_t *nr );
 void CL_Escape_f( void );
 
@@ -1128,10 +1145,13 @@ void Con_ClearNotify( void );
 void Con_DrawDebug( void );
 void Con_RunConsole( void );
 qboolean Con_GetInputRect( int *x, int *y, int *w, int *h );
+qboolean Con_IsButtonAt( int x, int y );
+void Con_MouseMove( int x, int y );
 void Con_DrawConsole( void );
 void Con_DrawVersion( void );
 int Con_UtfProcessChar( int in );
 int Con_UtfProcessCharForce( int in );
+const char *Con_GetEditText( void );
 int Con_UtfMoveLeft( char *str, int pos );
 int Con_UtfMoveRight( char *str, int pos, int length );
 void Con_DefaultColor( int r, int g, int b, qboolean gameui );
@@ -1247,6 +1267,7 @@ void Key_Event( int key, int down );
 void Key_Init( void );
 void Key_WriteBindings( file_t *f );
 const char *Key_GetBinding( int keynum );
+const char *Key_GetDefaultBinding( int keynum );
 void Key_SetBinding( int keynum, const char *binding );
 const char *Key_LookupBinding( const char *pBinding );
 void Key_ClearStates( void );
@@ -1255,6 +1276,8 @@ void Key_EnumCmds_f( void );
 void Key_SetKeyDest( int key_dest );
 void Key_EnableTextInput( qboolean enable, qboolean force );
 void Key_SetTextInputRect( int x, int y, int w, int h );
+void Key_SetTextInputBuffer( const char *text );
+const char *Key_GetTextInputBuffer( void );
 int Key_ToUpper( int key );
 qboolean Cmd_GetKeysList( const char *s, char *completedname, int length, qboolean print_suggestions );
 

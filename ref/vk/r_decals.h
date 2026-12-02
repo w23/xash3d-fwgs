@@ -11,6 +11,6 @@ void R_DrawSingleDecal( decal_t *pDecal, msurface_t *fa );
 void R_DrawSurfaceDecals( msurface_t *fa, qboolean single, qboolean reverse );
 void R_DecalRemoveAll( int texture );
 int R_CreateDecalList( struct decallist_s *pList );
-void R_ClearAllDecals( void );
+void R_ClearAllDecals( qboolean includePermanent );
 void R_EntityRemoveDecals( struct model_s *mod );
 void R_SetDecalsTransform( const matrix4x4* transform );

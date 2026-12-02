@@ -298,6 +298,9 @@ static qboolean Image_ProbeLoadBuffer( const loadpixformat_t *fmt, const char *n
 	{
 		for( fmt = image.loadformats; fmt->ext; fmt++ )
 		{
+			if( fmt->explicit_only )
+				continue;
+
 			if( Image_ProbeLoadBuffer_( fmt, name, buf, size, override_hint ))
 				 return true;
 		}
@@ -347,6 +350,9 @@ static qboolean Image_ProbeLoad2( const char *name, const char *suffix, int over
 		fs_offset_t filesize;
 		int i;
 
+		if( fmt->explicit_only )
+			continue;
+
 		for( i = 0; i < t->numfilenames; i++ )
 		{
 			const char *ext = COM_FileExtension( t->filenames[i] );
@@ -388,6 +394,9 @@ static qboolean Image_ProbeLoad( const loadpixformat_t *fmt, const char *name, c
 		// bruteforce all formats to allow implicit extension
 		for( fmt = image.loadformats; fmt->ext; fmt++ )
 		{
+			if( fmt->explicit_only )
+				continue;
+
 			if( Image_ProbeLoad_( fmt, name, suffix, override_hint ))
 				return true;
 		}
@@ -694,7 +703,10 @@ void Test_RunImagelib( void )
 		// test saving
 		qboolean ret = FS_SaveImage( name, &rgb );
 		Con_Printf( "Checking if we can save images in '%s' format...\n", extensions[i] );
-		ASSERT(ret == true);
+		TASSERT( ret == true )
+
+		if( !ret )
+			continue;
 
 		// test reading
 		Con_Printf( "Checking if we can read images in '%s' format...\n", extensions[i] );

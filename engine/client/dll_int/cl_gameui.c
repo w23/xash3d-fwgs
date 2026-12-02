@@ -980,7 +980,7 @@ char **GAME_EXPORT CL_GetFilesList( const char *pattern, int *numFiles, int game
 
 	if( t ) Mem_Free( t ); // release prev search
 
-	t = FS_Search( pattern, true, gamedironly );
+	t = FS_Search( pattern, true, gamedironly ? FS_SEARCH_GAMEDIRONLY : 0 );
 	if( !t )
 	{
 		if( numFiles ) *numFiles = 0;
@@ -1243,6 +1243,11 @@ static void pfnSetTextInputRect( int x, int y, int w, int h )
 	Key_SetTextInputRect( x, y, w, h );
 }
 
+static void pfnSetTextInputBuffer( const char *text )
+{
+	Key_SetTextInputBuffer( text );
+}
+
 static int pfnGetRenderers( unsigned int num, char *short_name, size_t size1, char *long_name, size_t size2 )
 {
 	if( num >= ref.num_renderers )
@@ -1312,6 +1317,7 @@ static ui_extendedfuncs_t gExtendedfuncs =
 	pfnIsCvarReadOnly,
 	R_GetRenderDevice,
 	pfnSetTextInputRect,
+	pfnSetTextInputBuffer,
 };
 
 void UI_UnloadProgs( void )
