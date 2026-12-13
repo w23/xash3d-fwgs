@@ -18,6 +18,7 @@ layout(set = 0, binding = 12, rgba8) uniform readonly image2D material_rmxx;
 layout(set = 0, binding = 13, rgba8) uniform readonly image2D base_color_a;
 layout(set = 0, binding = 14, rgba32f) uniform readonly image2D geometry_prev_position;
 #if defined(RIS_REPROJECT)
+layout(set = 0, binding = 43, rgba32f) uniform readonly image2D lc_path_reproject_shuffled;
 layout(set = 0, binding = 37, rgba32f) uniform readonly image2D prev_temporal_direct_ris_diffuse;
 layout(set = 0, binding = 38, rgba32f) uniform readonly image2D prev_temporal_direct_ris_specular;
 layout(set = 0, binding = 39, rgba32f) uniform readonly image2D prev_temporal_direct_ris_meta;
@@ -58,7 +59,7 @@ layout(set = 0, binding = 33, std430) readonly buffer Vertices { Vertex a[]; } v
 // sampled only during final shading, and is never part of a reservoir target.
 // IDs 1..256 are point/spot lights; IDs 257..512 are polygon lights.
 const uint RIS_POLYGON = 257u;
-const float RIS_VERSION = 4.0;
+const float RIS_VERSION = 6.0;
 const uint RIS_CANDIDATES = 16u;
 
 struct DirectReservoir {
@@ -191,16 +192,17 @@ void replay(inout DirectReservoir r, vec4 old, float old_target, bool specular,
     r.count = count;
 }
 
-// Geometric reprojection only. Bounds and clip validity guard image accesses;
-// reservoir acceptance is handled by confidence and the independent restart.
-bool historyPixel(ivec2 pixel, out ivec2 source) {
-    vec4 clip = ubo.ubo.prev_proj * ubo.ubo.prev_view * vec4(imageLoad(geometry_prev_position, pixel).xyz, 1);
-    if (any(isnan(clip)) || any(isinf(clip)) || clip.w <= 0.0) return false;
-    vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
-    if (any(lessThan(uv, vec2(0))) || any(greaterThanEqual(uv, vec2(1)))) return false;
-    source = ivec2(floor(uv * vec2(ubo.ubo.res)));
-    return true;
+#if defined(RIS_REPROJECT)
+void replayDonor(inout DirectReservoir r, ivec2 source, bool specular,
+    vec3 P, vec3 N, vec3 V, MaterialProperties material) {
+    if (any(lessThan(source, ivec2(0))) || any(greaterThanEqual(source, ubo.ubo.res))) return;
+    vec4 meta = imageLoad(prev_temporal_direct_ris_meta, source);
+    if (meta.z != RIS_VERSION || meta.w != float(((ubo.ubo.frame_counter - 1u) & 65535u) + 1u)) return;
+    vec4 history = specular ? imageLoad(prev_temporal_direct_ris_specular, source)
+        : imageLoad(prev_temporal_direct_ris_diffuse, source);
+    replay(r, history, specular ? meta.y : meta.x, specular, P, N, V, material);
 }
+#endif
 
 vec4 encodeRaw(DirectReservoir r) {
     return vec4(float(r.id), r.sum, r.count, centerHash(r.id));
@@ -303,15 +305,11 @@ void main() {
         // Independent random restart for each lobe, once per reservoir update.
         bool keep_diffuse = rand01() >= ubo.ubo.direct_ris_restart_probability;
         bool keep_specular = rand01() >= ubo.ubo.direct_ris_restart_probability;
-        ivec2 source;
-        if (historyPixel(pixel, source)) {
-            vec4 old_meta = imageLoad(prev_temporal_direct_ris_meta, source);
-            // Version/stamp identify initialized history, not surface confidence.
-            if (old_meta.z == RIS_VERSION && old_meta.w == float(((ubo.ubo.frame_counter - 1u) & 65535u) + 1u)) {
-                if (keep_diffuse) replay(rd, imageLoad(prev_temporal_direct_ris_diffuse, source), old_meta.x, false, P, N, V, material);
-                if (keep_specular) replay(rs, imageLoad(prev_temporal_direct_ris_specular, source), old_meta.y, true, P, N, V, material);
-            }
-        }
+        // Both channels now address full-resolution reservoir histories.
+        ivec2 diffuse_source = ivec2(imageLoad(lc_path_reproject_shuffled, pixel).xy);
+        if (keep_diffuse) replayDonor(rd, diffuse_source, false, P, N, V, material);
+        ivec2 specular_source = ivec2(imageLoad(lc_path_reproject_shuffled, pixel).zw);
+        if (keep_specular) replayDonor(rs, specular_source, true, P, N, V, material);
 #elif defined(RIS_CANDIDATES_PASS)
         vec4 dr = imageLoad(ris_reproject_diffuse, pixel), sr = imageLoad(ris_reproject_specular, pixel);
         vec4 meta = imageLoad(ris_reproject_meta, pixel);

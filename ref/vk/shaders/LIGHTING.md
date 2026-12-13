@@ -46,7 +46,7 @@ and their branch-local images, including history, are absent from that graph.
   Spotlights use the uploaded surface-to-light direction, matching direct lighting.
   Environment lights (sun) use sky visibility; on a miss, alpha-tested occluders
   are checked across the full ray interval.
-- Diffuse GI: half-resolution `lc_bounce` → firefly rejection → Poisson
+- Diffuse GI: full-resolution `lc_bounce` → firefly rejection → Poisson
   reconstruction and SH formation → temporal reprojection of SH coefficients →
   two switchable bilateral SH blur passes → SH projection onto the shading normal
   from the normal map. The compositor reads that resolved irradiance directly.
@@ -115,7 +115,8 @@ auto exposure. Projected direct history uses linear radiance before exposure.
 
 `rt_direct_ris 1` selects a separate graph (`rt_ris.meat`). Its direct-light
 result goes straight to the compositor: no Heitz, projected temporal filter,
-spatial reservoir swaps or additional denoising. `rt_direct_ris 0` restores the
+additional direct-light denoising. Reprojection reuses the existing GI/reflection
+donor maps, including their swaps and duplicate-donor removal. `rt_direct_ris 0` restores the
 original graph. Indirect lighting and volumetrics keep their existing paths.
 
 Each cluster has separate mandatory prefixes for point/spot and polygon lights.
@@ -151,13 +152,14 @@ highlight. Final lighting retains the material's original roughness.
 
 The graph executes three separate compute passes, in order:
 
-1. `direct_ris_reproject`: reproject both reservoirs, repair the saved light ID
+1. `direct_ris_reproject`: read diffuse/specular donors from the shared
+   `lc_path_reproject_shuffled` map, then repair the saved light ID
    using its center hash and adjacent IDs, and re-evaluate the selected target.
    Provisional confidence resets a reservoir when its brightness target changes
    by more than `rt_direct_ris_confidence_ratio * previous_target` in either
    direction (default 0.3, allowing 0.7..1.3 times the previous brightness).
    Otherwise its full proposal count is retained. There is no continuous M
-   damping, depth/normal test, or cluster-membership rejection. Each lobe
+   damping or additional direct-specific depth/normal/cluster-membership test. Each lobe
    independently restarts with probability `1 / rt_direct_ris_history` per update
    (default `1/2000`). Changing this cvar changes the probability without forcing
    a history reset.
@@ -174,12 +176,25 @@ survive longer. History stores IDs, normalization, proposal counts, center
 hashes and targets; it never stores visibility or accumulated output color.
 An invisible selected light remains in history.
 
-Reprojection checks clip/image bounds, and version/frame stamps identify
-initialized history. Invalid or removed light IDs cannot be dereferenced. These
-are input validity guards, not additional surface/light confidence heuristics.
-If neither adjacent ID matches the saved hash, the original ID is retained.
-No cluster-wide restart is performed when dynamic lights change the list.
-No visibility rays are present in the first two compiled stages.
+The shared `lc_path_reproject` and `lc_path_shuffle` passes execute before
+ReSTIR reprojection. Specular reads the full-resolution reflection donors in ZW.
+Diffuse reads full-resolution GI donors in XY at the same pixel, with no
+coordinate scaling or 2x2 donor replication. GI path tracing, both path histories,
+firefly rejection and SH reconstruction inputs are full-resolution as well.
+Invalid donors produce fresh-only reservoirs;
+there is no fallback to the unshuffled map.
+
+The existing map generator's geometry validation, reflection roughness checks,
+swaps, and local duplicate removal are reused unchanged. Direct ReSTIR adds no
+new donor validation rules. Both channels are generated when the ReSTIR graph
+is active, including with indirect GI/reflections disabled. With ReSTIR off,
+the existing enable conditions for the two channels are retained.
+
+Bounds and version/frame stamps guard history accesses. Invalid or removed
+light IDs cannot be dereferenced. If neither adjacent ID matches the saved hash,
+the original ID is retained. No cluster-wide restart is performed when dynamic
+lights change the list. No visibility rays are present in the first two compiled
+ReSTIR stages.
 
 Controls (defaults):
 

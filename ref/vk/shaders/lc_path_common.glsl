@@ -4,7 +4,7 @@
 #include "lc_trace.glsl"
 
 // Version the seed + reservoir estimator together on shader reload.
-const float LC_PATH_HISTORY_VERSION = 6.0;
+const float LC_PATH_HISTORY_VERSION = 7.0;
 
 bool lcPathSeedMetadataValid(vec4 metadata)
 {

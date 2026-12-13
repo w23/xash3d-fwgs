@@ -35,17 +35,17 @@ ivec4 directSources(ivec2 pixel)
     return inside(pixel, ubo.ubo.res) ? ivec4(imageLoad(lc_path_reproject_direct, pixel)) : ivec4(-1);
 }
 
-ivec2 pathSource(ivec4 sources, int scale)
+ivec2 pathSource(ivec4 sources, bool reflection)
 {
-    return scale == 2 ? sources.xy : sources.zw;
+    return reflection ? sources.zw : sources.xy;
 }
 
-bool hasDuplicate(ivec2 local, ivec2 source, int scale, int round_index)
+bool hasDuplicate(ivec2 local, ivec2 source, bool reflection, int round_index)
 {
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             ivec2 neighbor = local + ivec2(x, y);
-            if ((x != 0 || y != 0) && all(equal(pathSource(tile[round_index][neighbor.y][neighbor.x], scale), source)))
+            if ((x != 0 || y != 0) && all(equal(pathSource(tile[round_index][neighbor.y][neighbor.x], reflection), source)))
                 return true;
         }
     }
@@ -82,18 +82,18 @@ bool lcReflectionSwapAllowed(ivec2 pixel, ivec2 donor)
     return dot(current_mirror, old_mirror) >= threshold;
 }
 
-bool shouldSwap(ivec2 origin, ivec2 a, ivec2 b, ivec2 source_a, ivec2 source_b, int scale, int round_index)
+bool shouldSwap(ivec2 origin, ivec2 a, ivec2 b, ivec2 source_a, ivec2 source_b, bool reflection, int round_index)
 {
     if (source_a.x < 0 || source_b.x < 0 || all(equal(source_a, source_b)))
         return false;
-    if (!hasDuplicate(a, source_a, scale, round_index) && !hasDuplicate(b, source_b, scale, round_index))
+    if (!hasDuplicate(a, source_a, reflection, round_index) && !hasDuplicate(b, source_b, reflection, round_index))
         return false;
-    if (hasDuplicate(a, source_b, scale, round_index) || hasDuplicate(b, source_a, scale, round_index))
+    if (hasDuplicate(a, source_b, reflection, round_index) || hasDuplicate(b, source_a, reflection, round_index))
         return false;
 
     ivec2 pixel_a = origin + a, pixel_b = origin + b;
-    return lcHistoryDonorValid(pixel_a, scale, source_b) && lcHistoryDonorValid(pixel_b, scale, source_a) &&
-        (scale == 2 || (lcReflectionSwapAllowed(pixel_a, source_b) && lcReflectionSwapAllowed(pixel_b, source_a)));
+    return lcHistoryDonorValid(pixel_a, source_b) && lcHistoryDonorValid(pixel_b, source_a) &&
+        (!reflection || (lcReflectionSwapAllowed(pixel_a, source_b) && lcReflectionSwapAllowed(pixel_b, source_a)));
 }
 
 void shuffleRound(ivec2 origin, ivec2 local, int round_index)
@@ -111,8 +111,8 @@ void shuffleRound(ivec2 origin, ivec2 local, int round_index)
     ivec2 partner = local;
     partner[round_index] += PARTNER_DISTANCE;
     ivec4 b = tile[round_index][partner.y][partner.x];
-    bool bounce = shouldSwap(origin, local, partner, a.xy, b.xy, 2, round_index);
-    bool reflection = shouldSwap(origin, local, partner, a.zw, b.zw, 1, round_index);
+    bool bounce = shouldSwap(origin, local, partner, a.xy, b.xy, false, round_index);
+    bool reflection = shouldSwap(origin, local, partner, a.zw, b.zw, true, round_index);
     tile[round_index + 1][local.y][local.x] = ivec4(bounce ? b.xy : a.xy, reflection ? b.zw : a.zw);
     tile[round_index + 1][partner.y][partner.x] = ivec4(bounce ? a.xy : b.xy, reflection ? a.zw : b.zw);
 }

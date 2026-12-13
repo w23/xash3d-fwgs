@@ -71,7 +71,7 @@ vec3 tracePath(uint seed, vec3 P, vec3 G, out vec3 first_direction, out float fi
 void main()
 {
     ivec2 pix = ivec2(gl_GlobalInvocationID.xy), res = ubo.ubo.res;
-    if (any(greaterThanEqual(pix, res / 2)))
+    if (any(greaterThanEqual(pix, res)))
         return;
 
     imageStore(out_indirect_diffuse, pix, vec4(0));
@@ -84,7 +84,7 @@ void main()
         (ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_GI) != 0u)
         return;
 
-    ivec2 primary_pix = pix * 2;
+    ivec2 primary_pix = pix;
     vec4 position = imageLoad(position_t, primary_pix);
     if (position.w <= 0.0)
         return;

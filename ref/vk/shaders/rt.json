@@ -38,11 +38,6 @@
 					"lc_bounce_history_stamp", "lc_sh1", "lc_sh2"
 				]
 			},
-			"half": {
-				"divisor": [2, 2],
-				"images": ["indirect_diffuse", "first_bounce_direction", "firefly_filtered_diffuse",
-				           "temporal_lc_bounce_path", "temporal_lc_bounce_reservoir"]
-			},
 			"projected_blocks": {
 				"divisor": [3, 3],
 				"images": ["projected_donor", "projected_confidence"]
@@ -206,6 +201,12 @@
 		"bypass": ["heitz", "ris"],
 		"comp": "projected_direct_temporal"
 	},
+	"lc_path_reproject": {
+		"comp": "lc_path_reproject"
+	},
+	"lc_path_shuffle": {
+		"comp": "lc_path_shuffle"
+	},
 	"direct_ris_reproject": {
 		"bypass": ["heitz", "projected"],
 		"comp": "direct_ris_reproject"
@@ -221,18 +222,10 @@
 	"mix_direct": {
 		"comp": "mix_direct"
 	},
-	"lc_path_reproject": {
-		"comp": "lc_path_reproject"
-	},
-	"lc_path_shuffle": {
-		"comp": "lc_path_shuffle"
-	},
 	"lc_bounce": {
-		"dispatch": "half",
 		"comp": "lc_bounce"
 	},
 	"bounce_firefly": {
-		"dispatch": "half",
 		"comp": "bounce_firefly"
 	},
 	"indiff_sh_init": {

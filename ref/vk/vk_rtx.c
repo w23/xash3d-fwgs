@@ -54,7 +54,7 @@ static struct {
 	struct vk_meatpipe_s *meatpipe;
 	rt_resource_t *meatpipe_out;
 	qboolean projected_sampling, requested_projected_sampling;
-	qboolean requested_direct_ris;
+	qboolean direct_ris, requested_direct_ris;
 
 	matrix4x4 prev_proj, prev_view;
 	matrix4x4 prev_inv_proj, prev_inv_view;
@@ -384,6 +384,7 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 						  SET_RENDERER_FLAG(rt_gi_sh_temporal, RENDERER_FLAG_GI_SH_TEMPORAL) |
 						  SET_RENDERER_FLAG(rt_disable_reprojection, RENDERER_FLAG_DISABLE_REPROJECTION) |
 						  (g_rtx.projected_sampling ? RENDERER_FLAG_PROJECTED_SAMPLING : 0) |
+						  (g_rtx.direct_ris ? RENDERER_FLAG_DIRECT_RIS : 0) |
 						  RENDERER_FLAG_FIREFLY_REJECTION;
 #undef SET_RENDERER_FLAG
 
@@ -451,6 +452,7 @@ static qboolean reloadMeatpipe(void) {
 
 	g_rtx.meatpipe = newpipe;
 	g_rtx.projected_sampling = projected;
+	g_rtx.direct_ris = direct_ris;
 	g_rtx.discontinuity = true;
 	g_rtx.lightcache_needs_init = true;
 	g_rtx.meatpipe_out = R_VkResourceFindByName("dest");

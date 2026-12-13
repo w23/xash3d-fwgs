@@ -25,11 +25,13 @@ void main()
 
     ivec4 sources = ivec4(-1);
     ivec2 source;
-    if (ubo.ubo.bounce_count != 0u && (ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_GI) == 0u &&
-        lcHistoryPixel(pixel, 2, source))
+    // Direct ReSTIR shares both donor channels even when indirect lobes are off.
+    bool direct_ris = (ubo.ubo.renderer_flags & RENDERER_FLAG_DIRECT_RIS) != 0u;
+    if ((direct_ris || (ubo.ubo.bounce_count != 0u && (ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_GI) == 0u)) &&
+        lcHistoryPixel(pixel, source))
         sources.xy = source;
-    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_REFLECTION) == 0u &&
-        lcHistoryPixel(pixel, 1, source))
+    if ((direct_ris || (ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_REFLECTION) == 0u) &&
+        lcHistoryPixel(pixel, source))
         sources.zw = source;
 
     imageStore(out_lc_path_reproject_direct, pixel, vec4(sources));

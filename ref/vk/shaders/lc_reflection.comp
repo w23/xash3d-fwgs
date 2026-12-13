@@ -211,7 +211,7 @@ bool parallaxPathSource(ivec2 pix, ivec2 plane_source, vec3 G, vec3 N, float rou
 
     for (int i = 0; i < 4; ++i) {
         ivec2 tap = taps[i];
-        if (!isReprojectionTexelInside(tap, ubo.ubo.res) || !lcHistoryDonorValid(pix, 1, tap))
+        if (!isReprojectionTexelInside(tap, ubo.ubo.res) || !lcHistoryDonorValid(pix, tap))
             continue;
 
         vec4 meta = imageLoad(prev_temporal_reflection_path_random, tap);
