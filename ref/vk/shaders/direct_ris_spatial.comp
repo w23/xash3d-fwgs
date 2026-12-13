@@ -37,44 +37,18 @@ bool inside(ivec2 p) {
 #include "direct_ris_material.glsl"
 #include "direct_variance_weight.glsl"
 
-vec4 lobeAt(ivec2 p, bool specular) {
-    return specular ? imageLoad(ris_lobe_specular, p) : imageLoad(ris_lobe_diffuse, p);
-}
-
-vec4 rayAt(ivec2 p, bool specular) {
-    return specular ? imageLoad(ris_sample_specular, p) : imageLoad(ris_sample_diffuse, p);
-}
-
-uint lightAt(ivec2 p, bool specular) {
-    return uint(specular ? imageLoad(temporal_direct_ris_specular, p).x
-        : imageLoad(temporal_direct_ris_diffuse, p).x);
-}
-
-float visibilityAt(ivec2 p, bool specular) {
-    vec2 visibility = imageLoad(temporal_direct_ris_visibility, p).xy;
-    return specular ? visibility.y : visibility.x;
-}
-
-float confidenceAt(ivec2 p, bool specular) {
-    vec2 confidence = imageLoad(ris_confidence, p).xy;
-    return specular ? confidence.y : confidence.x;
-}
-
 // Diffuse uses the existing GI reconstruction's geometric surface test.
 // Specular uses reflection's depth, normal, roughness and mutual-horizon weights.
-float surfaceWeight(ivec2 p, Surface c, Surface s, bool specular) {
-    if (!specular) {
-        if (dot(c.G, s.G) < 0.9 ||
-            abs(dot(s.P - c.P, c.G)) > imageLoad(position_t, p).w * 0.01) return 0.0;
-        return 1.0;
-    }
-    float alpha = c.rm.x * c.rm.x;
-    float depth = max(viewDepth(c.P), 1e-5);
+float surfaceWeightDiffuse(float plane_tolerance, Surface c, Surface s) {
+    if (dot(c.G, s.G) < 0.9 || abs(dot(s.P - c.P, c.G)) > plane_tolerance) return 0.0;
+    return 1.0;
+}
+
+float surfaceWeightSpecular(Surface c, Surface s, float alpha, vec3 params) {
     float weight = 1.0 - smoothstep(RECON_DEPTH_FADE_START, RECON_DEPTH_FADE_END,
-        abs(viewDepth(s.P) / depth - 1.0));
-    float normal_width = mix(0.005, 0.25, alpha);
-    weight *= 1.0 - smoothstep(0.0, normal_width, 1.0 - dot(c.N, s.N));
-    float alpha_error = abs(s.rm.x * s.rm.x - alpha) / max(alpha, 0.02);
+        abs(viewDepth(s.P) * params.x - 1.0));
+    weight *= 1.0 - smoothstep(0.0, params.y, 1.0 - dot(c.N, s.N));
+    float alpha_error = abs(s.rm.x * s.rm.x - alpha) * params.z;
     weight *= 1.0 - smoothstep(0.1, 0.7, alpha_error);
     vec3 delta = s.P - c.P;
     vec3 D = delta / max(length(delta), 1e-6);
@@ -83,113 +57,12 @@ float surfaceWeight(ivec2 p, Surface c, Surface s, bool specular) {
     return weight;
 }
 
-vec4 reconstruct(ivec2 p, Surface c, vec3 f0, bool specular) {
-    vec4 center = lobeAt(p, specular), center_ray = rayAt(p, specular);
-    vec3 center_color = center.rgb;
-    if (center_ray.w > 0.0)
-        center_color *= materialResponse(c, center_ray.xyz, f0, specular);
-    else center_color = vec3(0);
-    float confidence_sum = confidenceAt(p, specular);
-    float center_visibility = visibilityAt(p, specular);
-    uint center_light = lightAt(p, specular);
-    float alpha = c.rm.x * c.rm.x;
-    float radius = ubo.ubo.direct_ris_diffuse_radius;
-    if (specular) {
-        if (c.rm.x < 0.004) return vec4(center_color * center_visibility, confidence_sum);
-        float pixels_per_world = abs(ubo.ubo.proj[1][1]) * float(ubo.ubo.res.y)
-            / (2.0 * max(viewDepth(c.P), 1e-5));
-        float min_radius = RECON_MIN_RADIUS * smoothstep(0.004, 0.15, c.rm.x);
-        radius = clamp(2.0 * alpha * center_ray.w * pixels_per_world,
-            min_radius, RECON_MAX_RADIUS) * ubo.ubo.direct_ris_specular_radius_scale;
-    }
-    if (radius < 1.0) return vec4(center_color * center_visibility, confidence_sum);
-    float angle = 2.0 * kPi * uintToFloat01(xxhash32(uvec4(uvec2(p), ubo.ubo.random_seed, 0x706f6973u)));
-    float cs = cos(angle), sn = sin(angle);
-    mat2 rotation = mat2(cs, sn, -sn, cs);
-    // Only the center's emitter shares the adaptive visibility estimate.
-    // Its unoccluded lobes still use the full reconstruction footprint.
-    vec3 same_light_sum = center_color;
-    vec3 same_light_visible_sum = center_color * center_visibility;
-    vec3 sum = vec3(0);
-    bool valid_center = center_light != 0u && center_ray.w > 0.0;
-    vec3 visibility_sum = vec3(valid_center ? center_visibility : 0.0);
-    uvec3 visibility_count = uvec3(valid_center ? 1u : 0u);
-    float weight_sum = 1.0;
-    ivec2 visited[8];
-    for (int i = 0; i < 8; ++i) {
-        ivec2 q = p + ivec2(round(rotation * poisson[i] * radius));
-        visited[i] = q;
-        if (!inside(q) || all(equal(q, p)) || imageLoad(position_t, q).w <= 0.0) continue;
-        bool duplicate = false;
-        for (int j = 0; j < i; ++j) duplicate = duplicate || all(equal(q, visited[j]));
-        if (duplicate) continue;
-        vec4 source = lobeAt(q, specular), ray = rayAt(q, specular);
-        if (source.a <= 0.0) continue;
-        Surface s = surfaceAt(q);
-        float weight = surfaceWeight(p, c, s, specular);
-        vec4 center_stats = imageLoad(ris_luma_stats, p);
-        vec4 source_stats = imageLoad(ris_luma_stats, q);
-        vec2 variance_weight = directVarianceWeight(center_stats, source_stats);
-        weight *= specular ? variance_weight.y : variance_weight.x;
-        if (weight <= 0.0) continue;
-        // Empty proposals remain in normalization. Blocked rays retain their
-        // unoccluded lobe and endpoint; their visibility is stored separately.
-        if (ray.w <= 0.0) { weight_sum += weight; confidence_sum += weight * confidenceAt(q, specular); continue; }
-        bool same_light = center_light != 0u && lightAt(q, specular) == center_light;
-        float visibility = visibilityAt(q, specular);
-        if (same_light) {
-            // Count each valid ray once, including occluded rays. Geometry
-            // weights qualify donors but do not weight this arithmetic mean.
-            vec2 offset = vec2(q - p);
-            float distance2 = dot(offset, offset);
-            vec3 radii = radius * vec3(1.0, 0.75, 0.5);
-            for (int j = 0; j < 3; ++j) {
-                if (distance2 <= radii[j] * radii[j]) {
-                    visibility_sum[j] += visibility;
-                    visibility_count[j] += 1u;
-                }
-            }
-        }
-        vec3 to_sample = s.P + ray.xyz * ray.w - c.P;
-        float distance = length(to_sample);
-        if (distance <= 1e-6) { weight_sum += weight; confidence_sum += weight * confidenceAt(q, specular); continue; }
-        vec3 L = to_sample / distance;
-        if (dot(c.G, L) <= 0.0 || dot(c.N, L) <= 0.0) { weight_sum += weight; confidence_sum += weight * confidenceAt(q, specular); continue; }
-        float source_response, center_response;
-        if (specular) {
-            float source_alpha = max(s.rm.x * s.rm.x, sqrt(1e-5));
-            float spot_radius = RECON_SPOT_RADIUS_SCALE * source_alpha * ray.w;
-            source_response = spotPhong(s.N, s.V, ray.xyz, source_alpha, atan(spot_radius / ray.w));
-            center_response = spotPhong(c.N, c.V, L, alpha, atan(spot_radius / distance));
-        } else {
-            source_response = max(dot(s.N, ray.xyz), 0.0);
-            center_response = max(dot(c.N, L), 0.0);
-        }
-        // Reflection's bounded symmetric lobe gain and response normalization.
-        // Fresnel is deliberately separate: including it in this denominator
-        // would cancel the newly applied material response for a uniform signal.
-        float gain = 2.0 * center_response / max(center_response + source_response, 1e-6);
-        float w = weight * gain;
-        vec3 contribution = source.rgb * materialResponse(c, L, f0, specular) * w;
-        if (same_light) {
-            same_light_sum += contribution;
-            same_light_visible_sum += contribution * visibility;
-        }
-        else sum += contribution * visibility;
-        weight_sum += w;
-        // Use the radiance transfer weights, including zero/occluded samples.
-        confidence_sum += w * confidenceAt(q, specular);
-    }
-    // Without three rays, retain ordinary per-sample visibility blending.
-    vec3 own_light = same_light_visible_sum;
-    for (int j = 2; j >= 0; --j) {
-        if (visibility_count[j] >= 3u) {
-            own_light = same_light_sum * (visibility_sum[j] / float(visibility_count[j]));
-            break;
-        }
-    }
-    return vec4(sum + own_light, confidence_sum) / max(weight_sum, 1e-6);
-}
+#define RIS_SPECULAR 0
+#include "direct_ris_spatial_gather.glsl"
+#undef RIS_SPECULAR
+#define RIS_SPECULAR 1
+#include "direct_ris_spatial_gather.glsl"
+#undef RIS_SPECULAR
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -201,8 +74,13 @@ void main() {
     } else if (imageLoad(position_t, p).w > 0.0) {
         Surface c = surfaceAt(p);
         vec3 f0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), c.rm.y);
-        diffuse = reconstruct(p, c, f0, false);
-        specular = reconstruct(p, c, f0, true);
+        float angle = 2.0 * kPi * uintToFloat01(xxhash32(uvec4(uvec2(p), ubo.ubo.random_seed, 0x706f6973u)));
+        float cs = cos(angle), sn = sin(angle);
+        mat2 rotation = mat2(cs, sn, -sn, cs);
+        vec4 stats = imageLoad(ris_luma_stats, p);
+        float plane_tolerance = imageLoad(position_t, p).w * 0.01;
+        diffuse = reconstructDiffuse(p, c, f0, rotation, stats.xz, plane_tolerance);
+        specular = reconstructSpecular(p, c, f0, rotation, stats.yw, plane_tolerance);
     }
     imageStore(out_ris_spatial_diffuse, p, vec4(clamp(diffuse.rgb, vec3(0), vec3(65504)), clamp(diffuse.a, 0.0, 1.0)));
     imageStore(out_ris_spatial_specular, p, vec4(clamp(specular.rgb, vec3(0), vec3(65504)), clamp(specular.a, 0.0, 1.0)));

@@ -60,6 +60,11 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
     float depth = max(viewDepth(surface.xyz),1e-5);
     float alpha = rm.x * rm.x;
     float pixelsPerWorld = abs(ubo.ubo.proj[1][1]) * float(ubo.ubo.res.y) / (2.0 * depth);
+    float invDepth = 1.0 / depth;
+    float normalWidth = mix(0.005, 0.25, alpha);
+    float invAlphaScale = 1.0 / max(alpha, 0.02);
+    vec3 reflected = reflect(-V, N);
+    vec3 centerF0 = mix(vec3(0.04), material.base_color, material.metalness);
     float contactBlend = 1.0;
 #if RECON_USE_CENTER_BRDF && RECON_USE_CONTACT_FALLBACK
     float nearest = 1e30, second = 1e30;
@@ -111,7 +116,7 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
     for (int y=0; y<2; ++y) {
         for (int x=0; x<2; ++x) {
             ivec2 q = p + ivec2(x,y)*ivec2((p.x & 1)==0 ? 1 : -1, (p.y & 1)==0 ? 1 : -1);
-            if (all(equal(p,q)) || !inFrame(q)) continue;
+            if (!inFrame(q)) continue;
             vec4 hit = imageLoad(reflection_hit_pos,q);
             if (hit.w <= 0.0) continue;
             lower = min(lower,hit.xyz);
@@ -130,9 +135,14 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
             continue;
         }
         // Rotate the sparse residual pattern independently from the base pattern.
-        float residualAngle = angle + 2.39996323;
-        float rc = cos(residualAngle), rs = sin(residualAngle);
-        mat2 gatherRotation = excess ? mat2(rc,rs,-rs,rc) : rotation;
+        mat2 gatherRotation = rotation;
+#if REFLECTION_REUSE_FIREFLIES
+        if (excess) {
+            float residualAngle = angle + 2.39996323;
+            float rc = cos(residualAngle), rs = sin(residualAngle);
+            gatherRotation = mat2(rc,rs,-rs,rc);
+        }
+#endif
         vec3 sum = excess ? vec3(0.0) : center;
         float weightSum = excess ? 0.0 : 1.0;
 #if RECON_USE_CENTER_BRDF && RECON_USE_PHONG_SPOT
@@ -146,14 +156,9 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
         vec3 acceptedHits[8];
         int acceptedCount = 0;
 #endif
-        ivec2 visited[8];
         for (int i=0; i<8; ++i) {
             ivec2 q = p + ivec2(round(gatherRotation * poisson[i] * gatherRadius));
-            visited[i] = q;
-            if (all(equal(p,q)) || !inFrame(q)) continue;
-            bool duplicate = false;
-            for (int j=0; j<i; ++j) duplicate = duplicate || all(equal(q,visited[j]));
-            if (duplicate) continue;
+            if (!inFrame(q)) continue;
 #if RECON_USE_CENTER_BRDF
     #if REFLECTION_REUSE_FIREFLIES
             vec4 source = excess ? imageLoad(reflection_fireflies,q) : imageLoad(reflection_reuse_base,q);
@@ -166,24 +171,25 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
 
             float weight = 1.0;
     #if RECON_USE_DEPTH_WEIGHT
-            float relativeError = abs(viewDepth(neighbor.xyz)/depth - 1.0);
+            float relativeError = abs(viewDepth(neighbor.xyz)*invDepth - 1.0);
             weight *= 1.0-smoothstep(RECON_DEPTH_FADE_START,RECON_DEPTH_FADE_END,relativeError);
     #endif
             vec4 neighborNormals = imageLoad(normals_gs,q);
+            vec3 neighborN = normalDecode(neighborNormals.zw);
+            vec3 neighborG = normalDecode(neighborNormals.xy);
     #if RECON_USE_NORMAL_WEIGHT
-            float normalWidth = mix(0.005,0.25,alpha);
-            weight *= 1.0-smoothstep(0.0,normalWidth,1.0-dot(N,normalDecode(neighborNormals.zw)));
+            weight *= 1.0-smoothstep(0.0,normalWidth,1.0-dot(N,neighborN));
     #endif
     #if RECON_USE_ROUGHNESS_WEIGHT
             float roughness = imageLoad(material_rmxx,q).x;
-            float alphaError = abs(roughness*roughness-alpha)/max(alpha,0.02);
+            float alphaError = abs(roughness*roughness-alpha)*invAlphaScale;
             weight *= 1.0-smoothstep(0.1,0.7,alphaError);
     #endif
     #if RECON_USE_MUTUAL_HORIZONS
             vec3 delta = neighbor.xyz-surface.xyz;
             vec3 D = delta/max(length(delta),1e-6);
             weight *= smoothstep(-0.15,-0.02,dot(G,D));
-            weight *= smoothstep(-0.15,-0.02,dot(normalDecode(neighborNormals.xy),-D));
+            weight *= smoothstep(-0.15,-0.02,dot(neighborG,-D));
     #endif
     #if RECON_USE_HIT_BOUNDS
             if (hitCount >= 3) {
@@ -209,16 +215,15 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
             // The same world-space spot subtends different angles at the two origins.
             float sourceAlpha = max(sourceRM.x*sourceRM.x, sqrt(1e-5));
             float spotRadius = RECON_SPOT_RADIUS_SCALE * sourceAlpha * hit.w;
-            vec3 sourceN = normalDecode(neighborNormals.zw);
+            vec3 sourceN = neighborN;
             vec3 sourceV = normalize(ubo.ubo.inv_view[3].xyz-neighbor.xyz);
             vec3 sourceL = normalize(sourceRay.xyz);
             vec3 sourceF0 = separated ? vec3(1.0) :
                 mix(vec3(0.04),SRGBtoLINEAR(imageLoad(base_color_a,q).rgb),sourceRM.y);
-            vec3 centerF0 = mix(vec3(0.04),material.base_color,material.metalness);
             vec3 sourceResponse = spotFresnel(sourceV,sourceL,sourceF0) *
-                spotPhong(sourceN,sourceV,sourceL,sourceAlpha,atan(spotRadius/hit.w));
+                spotPhong(sourceN,sourceV,sourceL,sourceAlpha,atan(RECON_SPOT_RADIUS_SCALE * sourceAlpha));
             vec3 centerResponse = spotFresnel(V,L,centerF0) *
-                spotPhong(N,V,L,alpha,atan(spotRadius/distanceToHit));
+                spotPhongAligned(max(dot(reflected,L),0.0),alpha,atan(spotRadius/distanceToHit));
 
             // Reweight the resolved RIS color with bounded, symmetric contrast.
             // Equal responses keep the original energy; neither tail can cause a singularity.

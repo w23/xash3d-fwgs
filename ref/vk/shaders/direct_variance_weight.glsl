@@ -1,10 +1,11 @@
 #ifndef DIRECT_VARIANCE_WEIGHT_GLSL
 #define DIRECT_VARIANCE_WEIGHT_GLSL
-// The projected direct-light a-trous luminance/variance weight, unchanged.
-// Statistics: mean diffuse/specular luminance in XY, their variance in ZW.
-vec2 directVarianceWeight(vec4 center_stats, vec4 tap_stats) {
-    vec2 sigma = 3.0 * sqrt(center_stats.zw + tap_stats.zw)
-        + 0.02 * max(center_stats.xy, tap_stats.xy) + 1e-4;
-    return exp(-abs(center_stats.xy - tap_stats.xy) / sigma);
+// RIS keeps projected's sigma, using the cheaper rational luminance weight.
+// Each argument is (mean luminance, variance) for the current channel only.
+float directVarianceWeight(vec2 center_stats, vec2 tap_stats) {
+    float sigma = 3.0 * sqrt(center_stats.y + tap_stats.y)
+        + 0.02 * max(center_stats.x, tap_stats.x) + 1e-4;
+    float x = abs(center_stats.x - tap_stats.x) / sigma;
+    return 1.0 / (1.0 + x);
 }
 #endif
