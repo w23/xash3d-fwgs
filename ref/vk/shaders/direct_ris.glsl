@@ -38,6 +38,7 @@ layout(set = 0, binding = 41, rgba32f) uniform writeonly image2D out_temporal_di
 layout(set = 0, binding = 42, rgba32f) uniform writeonly image2D out_temporal_direct_ris_meta;
 #else
 layout(set = 0, binding = 48, rgba32f) uniform readonly image2D temporal_direct_ris_uv;
+layout(set = 0, binding = 49, rgba8) uniform writeonly image2D out_ris_visibility;
 layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_ris_near_diffuse;
 layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_ris_near_specular;
 layout(set = 0, binding = 37, rgba32f) uniform readonly image2D temporal_direct_ris_diffuse;
@@ -246,6 +247,7 @@ void shadeLtc(uint id, vec3 P, vec3 N, vec3 V, MaterialProperties material, out 
     diffuse = specular = vec3(0);
 #ifdef LTC_RECONSTRUCTION_LOBES
     ltc_visibility_sample = vec4(0);
+    ltc_sample_visibility = 0.0;
 #endif
     if (id >= RIS_POLYGON)
         accumulatePolygonLightLtc(lights.m.polygons[id - RIS_POLYGON], P, N, V, material, diffuse, specular);
@@ -324,6 +326,7 @@ void main() {
 #if defined(RIS_SHADE)
     vec4 lobe_diffuse = vec4(0), lobe_specular = vec4(0);
     vec4 sample_diffuse = vec4(0), sample_specular = vec4(0);
+    vec2 visibility = vec2(0);
 #endif
     vec4 position = imageLoad(position_t, pixel);
     if (position.w > 0.0 && (ubo.ubo.debug_flags & DEBUG_FLAG_WHITE_FURNACE) == 0u) {
@@ -402,6 +405,7 @@ void main() {
         }
         lobe_diffuse.a = lobe_specular.a = 1.0;
         ltc_white_lobe = ubo.ubo.direct_ris_spatial != 0u;
+        ltc_defer_visibility = ltc_white_lobe;
         vec4 dh = imageLoad(temporal_direct_ris_diffuse, pixel), sh = imageLoad(temporal_direct_ris_specular, pixel);
         uint did = uint(dh.x), sid = uint(sh.x);
         vec4 selected_uv = imageLoad(temporal_direct_ris_uv, pixel);
@@ -415,9 +419,11 @@ void main() {
                 : 1.0 - pointNear(lights.m.point_lights[did - 1u], P);
             lobe_diffuse.rgb = d * (residual * dh.y);
             sample_diffuse = ltc_visibility_sample;
+            visibility.x = ltc_sample_visibility;
             if (same_sample) {
                 lobe_specular.rgb = s * (residual * sh.y);
                 sample_specular = ltc_visibility_sample;
+                visibility.y = ltc_sample_visibility;
             }
         }
         if (sid != 0u && !same_sample) {
@@ -427,6 +433,7 @@ void main() {
                 : 1.0 - pointNear(lights.m.point_lights[sid - 1u], P);
             lobe_specular.rgb = s * (residual * sh.y);
             sample_specular = ltc_visibility_sample;
+            visibility.y = ltc_sample_visibility;
         }
 #endif
         metadata = vec4(rd.target, rs.target, RIS_VERSION, float((ubo.ubo.frame_counter & 65535u) + 1u));
@@ -455,6 +462,7 @@ void main() {
     imageStore(out_ris_near_specular, pixel, vec4(clamp(specular, vec3(0), vec3(65504)), 0));
     imageStore(out_ris_lobe_diffuse, pixel, vec4(clamp(lobe_diffuse.rgb, vec3(0), vec3(65504)), lobe_diffuse.a));
     imageStore(out_ris_lobe_specular, pixel, vec4(clamp(lobe_specular.rgb, vec3(0), vec3(65504)), lobe_specular.a));
+    imageStore(out_ris_visibility, pixel, vec4(visibility, 0, 0));
     imageStore(out_ris_sample_diffuse, pixel, sample_diffuse);
     imageStore(out_ris_sample_specular, pixel, sample_specular);
 #endif

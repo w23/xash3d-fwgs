@@ -75,7 +75,7 @@ void VK_LoadCvarsAfterInit( void )
 		rt_direct_ris_confidence_ratio = gEngine.Cvar_Get("rt_direct_ris_confidence_ratio", "0.3", FCVAR_GLCONFIG, "Reset a direct reservoir when relative brightness change exceeds this fraction; 0.3 allows +/-30 percent (0 to 1000000)");
 		rt_direct_ris_history = gEngine.Cvar_Get("rt_direct_ris_history", "2000", FCVAR_GLCONFIG, "Mean direct reservoir lifetime in updates: random restart probability is 1/value; minimum 1, no hard history cap");
 		rt_direct_ris_spatial = gEngine.Cvar_Get("rt_direct_ris_spatial", "1", FCVAR_GLCONFIG, "Reconstruct direct RIS LTC lobes spatially; 0 restores raw material-shaded RIS");
-		rt_direct_ris_diffuse_radius = gEngine.Cvar_Get("rt_direct_ris_diffuse_radius", "8", FCVAR_GLCONFIG, "Direct diffuse lobe Poisson radius in pixels");
+		rt_direct_ris_diffuse_radius = gEngine.Cvar_Get("rt_direct_ris_diffuse_radius", "12", FCVAR_GLCONFIG, "Direct diffuse lobe Poisson radius in pixels");
 		rt_direct_ris_specular_radius_scale = gEngine.Cvar_Get("rt_direct_ris_specular_radius_scale", "1", FCVAR_GLCONFIG, "Scale the reflection reconstruction radius for direct specular lobes");
 	} else {
 		rt_enable = gEngine.Cvar_Get( "rt_enable", "0", FCVAR_READ_ONLY, "DISABLED: Ray tracing is not supported by your hardware/drivers" );

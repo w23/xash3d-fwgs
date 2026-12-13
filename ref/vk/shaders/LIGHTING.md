@@ -169,8 +169,8 @@ The graph executes four separate compute passes, in order:
 3. `direct_ris_shade`: evaluate mandatory lighting and shade the two selected
    residual lights with LTC and shadow rays. Matching selections share shading.
    Mandatory lighting is stored separately. Residual outputs contain the weighted
-   LTC lobe and the actual visibility-ray direction/distance, including blocked
-   rays with zero radiance.
+   unoccluded LTC lobe, the actual visibility-ray direction/distance and separate
+   binary visibility, including blocked rays.
 4. `direct_ris_spatial`: reconstruct diffuse/specular lobes using the existing
    eight-tap rotated reflection Poisson pattern, then add mandatory lighting.
 
@@ -207,7 +207,8 @@ With `rt_direct_ris_spatial 1`, residual specular uses LTC for a white metal:
 F0=1, original material roughness, unchanged LTC transform/integral. Thus no
 source-material tint or angular Fresnel is baked into the lobe. Diffuse stores
 its existing geometric LTC integral without ltcDiffuseAmplitude. Both signals
-already include the complementary near mask, visibility and reservoir W.
+include the complementary near mask and reservoir W. Binary diffuse/specular
+visibility is stored separately in `ris_visibility`, including occluded rays.
 
 Reconstruction transfers the sampled endpoint to the receiving pixel. Specular
 uses reflection's roughness/distance screen radius, angular Phong spot footprint,
@@ -215,8 +216,16 @@ bounded symmetric response gain and response-weight normalization. These functio
 and constants are shared with reflection. Receiver Fresnel and F0 are applied to
 each contribution separately from gain normalization so they are not canceled.
 Diffuse uses a cosine lobe with the same bounded symmetric gain/normalization,
-a fixed 8-pixel radius, and the receiving material's diffuse transmission factor.
+a fixed 12-pixel radius, and the receiving material's diffuse transmission factor.
 Diffuse base color remains applied once in the existing compositor.
+
+For each channel, lobes whose current light ID matches the center use a shared
+visibility estimate. Accumulate unweighted visibility sums and ray counts inside
+1.0, 0.75 and 0.5 of the reconstruction radius, including the center and blocked
+rays. Choose the smallest radius with at least three accepted rays; if none
+qualifies, blend these lobes into the common sum with their individual visibility. Same-light lobes still blend over the full
+radius. Other emitters retain their own per-sample visibility. The eight-tap
+Poisson pattern, donor geometry tests and lobe normalization are unchanged.
 
 Diffuse surface acceptance uses the existing GI geometry-normal/tangent-plane
 test. Specular uses reflection's depth, shading-normal, roughness and mutual-horizon
@@ -234,7 +243,7 @@ Controls (defaults):
 
 - `rt_direct_ris 0`: opt in with `1`.
 - `rt_direct_ris_spatial 1`: enable the experimental lobe gather; 0 bypasses it.
-- `rt_direct_ris_diffuse_radius 8`: diffuse Poisson radius in pixels; 0 uses center.
+- `rt_direct_ris_diffuse_radius 12`: diffuse Poisson radius in pixels; 0 uses center.
 - `rt_direct_ris_specular_radius_scale 1`: multiplier on reflection's computed
   specular radius; 0 uses center.
 - `rt_direct_ris_threshold 0.25`: smaller values enlarge the mandatory radius.
