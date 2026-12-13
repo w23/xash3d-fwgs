@@ -296,7 +296,9 @@ struct UniformBuffer {
 	uint direct_ris_temporal;
 	uint direct_ris_candidates;
 	float direct_ris_temporal_reset_threshold;
-	PAD(1)
+	uint spatial_fast;
+	float spatial_fast_radius;
+	PAD(3)
 
 };
 

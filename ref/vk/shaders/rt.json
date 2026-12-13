@@ -227,6 +227,22 @@
 		"bypass": ["heitz", "projected"],
 		"comp": "direct_ris_spatial"
 	},
+	"ris_diffuse_fast_prepare": {
+		"bypass": ["heitz", "projected"],
+		"comp": "ris_diffuse_fast_prepare"
+	},
+	"ris_diffuse_spatial_fast": {
+		"bypass": ["heitz", "projected"],
+		"comp": "ris_diffuse_spatial_fast"
+	},
+	"ris_specular_fast_prepare": {
+		"bypass": ["heitz", "projected"],
+		"comp": "ris_specular_fast_prepare"
+	},
+	"ris_specular_spatial_fast": {
+		"bypass": ["heitz", "projected"],
+		"comp": "ris_specular_spatial_fast"
+	},
 	"direct_ris_temporal": {
 		"bypass": ["heitz", "projected"],
 		"comp": "direct_ris_temporal"
@@ -266,6 +282,12 @@
 	},
 	"reflection_spatial_reuse": {
 		"comp": "reflection_spatial_reuse"
+	},
+	"reflection_fast_prepare": {
+		"comp": "reflection_fast_prepare"
+	},
+	"reflection_spatial_fast": {
+		"comp": "reflection_spatial_fast"
 	},
 	"reflection_temporal": {
 		"comp": "reflection_temporal"

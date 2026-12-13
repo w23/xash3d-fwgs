@@ -74,6 +74,8 @@ void VK_LoadCvarsAfterInit( void )
 		rt_direct_ris_roughness = gEngine.Cvar_Get("rt_direct_ris_roughness", "0.35", FCVAR_GLCONFIG, "Minimum roughness for specular reservoir selection only (0.05 to 1)");
 		rt_direct_ris_confidence_ratio = gEngine.Cvar_Get("rt_direct_ris_confidence_ratio", "0.3", FCVAR_GLCONFIG, "Reset a direct reservoir when relative brightness change exceeds this fraction; 0.3 allows +/-30 percent (0 to 1000000)");
 		rt_direct_ris_history = gEngine.Cvar_Get("rt_direct_ris_history", "2000", FCVAR_GLCONFIG, "Mean direct reservoir lifetime in updates: random restart probability is 1/value; minimum 1, no hard history cap");
+		rt_spatial_reconstruction_fast_radius = gEngine.Cvar_Get("rt_spatial_reconstruction_fast_radius", "7", FCVAR_GLCONFIG, "Fast specular and reflection gather radius in pixels; diffuse uses rt_direct_ris_diffuse_radius");
+		rt_spatial_reconstruction_fast = gEngine.Cvar_Get("rt_spatial_reconstruction_fast", "1", FCVAR_GLCONFIG, "Use packed spatial reconstruction for RIS and reflections");
 		rt_direct_ris_spatial = gEngine.Cvar_Get("rt_direct_ris_spatial", "1", FCVAR_GLCONFIG, "Reconstruct direct RIS LTC lobes spatially; 0 restores raw material-shaded RIS");
 		rt_direct_ris_candidates = gEngine.Cvar_Get("rt_direct_ris_candidates", "16", FCVAR_GLCONFIG, "Fresh stochastic light proposals per direct reservoir update (0 to 65535); 0 reuses history only");
 		rt_direct_ris_temporal_reset_threshold = gEngine.Cvar_Get("rt_direct_ris_temporal_reset_threshold", "0.5", FCVAR_GLCONFIG, "Remap spatial confidence [threshold,1] to temporal trust [0,1]; below threshold resets radiance history (0 to 1)");

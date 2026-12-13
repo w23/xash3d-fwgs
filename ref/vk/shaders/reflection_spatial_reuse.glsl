@@ -283,6 +283,7 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
 }
 
 void main() {
+    if (ubo.ubo.spatial_fast != 0u) return;
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (!inFrame(p)) return;
     vec4 signal = imageLoad(firefly_filtered_specular,p);

@@ -357,3 +357,29 @@ preserving normal slope. `wave_strength` (0..10) multiplies slope; zero disables
 procedural waves while retaining any material normal map. These are authored in
 `.mat` patches and passed directly to the shader, with no global cvar multipliers.
 The primary transparency signal is composited without temporal history.
+
+## Experimental packed fast spatial reconstruction
+
+`rt_spatial_reconstruction_fast 1` selects separate eight-tap gathers
+for RIS diffuse, RIS specular and reflection. Diffuse uses
+`rt_direct_ris_diffuse_radius` (default 12); specular and reflection use
+`rt_spatial_reconstruction_fast_radius` (default 4). Set the fast switch to 0 to use the previous gathers.
+Each channel has its own prepare pass and packed RGBA32UI image (16 bytes per
+pixel) plus RGBA16F radiance. There is no group-shared cache or group barrier.
+Inter-pass resource synchronization is handled by the graph as usual.
+
+The first three packed words carry FP16 view depth, dithered oct8 shading normal,
+oct8 sample direction, five-bit roughness saturated at 0.5, binary confidence,
+validity, eight-bit log source response, oct8 reflection vector and six-bit angular
+cone width. Log response is log2(1+x)/16 quantized to 255 levels, covering 0..65535.
+The fourth word retains full ray length for reflection temporal compatibility.
+Radiance stays separate. RIS prepare applies visibility before storing radiance;
+there are no light IDs or separate shadow visibility reconstruction in fast mode.
+
+The gather uses the saved direction without endpoint/position correction. Fresnel
+is applied at the receiver. Reflection uses the incident radiance from
+reflection_reuse_base, forming an experimental white Phong lobe during preparation.
+RIS keeps white LTC lobes. This intentionally approximates the previous filter.
+Depth/normal/roughness gates use packed values; RIS retains the rational variance
+weight and filters confidence with the same weights as radiance. Material values
+are read only at the receiver. Changing fast mode resets temporal histories.

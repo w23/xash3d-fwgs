@@ -65,6 +65,7 @@ float surfaceWeightSpecular(Surface c, Surface s, float alpha, vec3 params) {
 #undef RIS_SPECULAR
 
 void main() {
+    if (ubo.ubo.spatial_fast != 0u) return;
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (!inside(p)) return;
     vec4 diffuse = vec4(0), specular = vec4(0);
