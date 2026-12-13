@@ -178,7 +178,7 @@ The graph executes six separate compute passes, in order:
    the same weights and normalization using the eight-tap rotated Poisson pattern.
 6. `direct_ris_temporal`: bilinearly reproject radiance history using the projected
    direct-light 2x2 geometry-validated footprint and renormalize valid taps.
-   Use projected's adaptive history rule (up to 64 frames), independently per
+   Use projected's adaptive history rule with a RIS limit of 256 frames, independently per
    channel. Add current mandatory lighting only after temporal accumulation.
 
 Historical mass is `target_current * W_previous * M_previous`. There is **no
@@ -265,10 +265,10 @@ channel: `clamp((spatial_confidence-threshold)/(1-threshold),0,1)`, using
 previous radiance contributes zero and effective history restarts at one frame.
 Threshold 0 restores the previous confidence response; threshold 1 trusts only
 spatial confidence exactly equal to 1. The exact projected accumulation formula is shared in
-`direct_temporal_accumulation.glsl`: `age=min(previous_age,63)`,
+`direct_temporal_accumulation.glsl`: `age=min(previous_age,255)`,
 `weight=confidence*age/(1+age)`, `new_age=1/(1-weight)`.
 Confidence 0 therefore discards history immediately; partial spatial confidence
-shortens effective history. This 64-frame radiance limit does not affect reservoir M
+shortens effective history. This 256-frame RIS radiance limit does not affect reservoir M
 or its statistical 2000-update lifetime. Histories have frame/version stamps;
 invalid taps are rejected and remaining bilinear weights renormalized.
 `rt_direct_ris_temporal 0` or `rt_disable_reprojection 1` bypasses radiance history
