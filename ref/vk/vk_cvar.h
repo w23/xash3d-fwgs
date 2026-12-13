@@ -59,6 +59,9 @@ void VK_LoadCvarsAfterInit( void );
 	X(rt_direct_ris_roughness) \
 	X(rt_direct_ris_confidence_ratio) \
 	X(rt_direct_ris_history) \
+	X(rt_direct_ris_spatial) \
+	X(rt_direct_ris_diffuse_radius) \
+	X(rt_direct_ris_specular_radius_scale) \
 
 #define EXTERN_CVAR(cvar) extern cvar_t *cvar;
 DECLARE_CVAR(EXTERN_CVAR)

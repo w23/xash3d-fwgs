@@ -27,25 +27,10 @@ layout(set=0,binding=10,rgba32f) uniform readonly image2D reflection_direction_p
 layout(set=0,binding=11,rgba16f) uniform readonly image2D indirect_specular;
 #endif
 
-vec3 spotFresnel(vec3 V, vec3 L, vec3 F0) {
-    vec3 H = normalize(V+L);
-    return mix(F0,vec3(1.0),pow(1.0-clamp(dot(V,H),0.0,1.0),5.0));
-}
 
-// Approximate the convolution of the reflection lobe and the angular footprint
-// by adding their squared angular widths. Normalize over solid angle.
-float spotPhong(vec3 N, vec3 V, vec3 L, float alpha, float angularRadius) {
-    float width = 2.0 * alpha;
-    float widthSquared = width*width + angularRadius*angularRadius;
-    float exponent = min(2.0 / max(widthSquared, 1e-5), 2048.0);
-    float alignment = max(dot(reflect(-V,N),L), 0.0);
-    return (exponent+1.0) * (0.5*kOneOverPi) * pow(alignment, exponent);
-}
 #endif
 
-const vec2 poisson[8] = vec2[8](
-    vec2(-0.47,-0.44), vec2(-0.91,0.30), vec2(-0.35,0.40), vec2(0.10,0.64),
-    vec2(0.57,0.35), vec2(0.29,-0.11), vec2(0.78,-0.42), vec2(0.16,-0.82));
+#include "spatial_lobe_common.glsl"
 
 float viewDepth(vec3 p) {
     return abs((ubo.ubo.view * vec4(p,1.0)).z);

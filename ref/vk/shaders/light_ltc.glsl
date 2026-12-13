@@ -5,6 +5,13 @@
 // Transformed Cosines. See ref/vk/data/valve/ltc_code.LICENSE.
 layout(set = 0, binding = 36) uniform sampler2D ltc_lut;
 
+#ifdef LTC_RECONSTRUCTION_LOBES
+// Only residual direct light enables this mode. Mandatory/reference lighting
+// keeps its original material. A white metal has unit Fresnel for every angle.
+bool ltc_white_lobe = false;
+vec4 ltc_visibility_sample = vec4(0.0); // Actual shadow-ray direction, distance.
+#endif
+
 vec4 ltcLookup(vec2 uv, int row_offset) {
 	const vec2 coord = clamp(uv, 0.0, 1.0) * 63.0;
 	const ivec2 lower = ivec2(coord);
@@ -38,7 +45,10 @@ mat3 ltcSpecularTransform(vec3 N, vec3 V, float ndotv, MaterialProperties materi
 	const vec2 uv = vec2(clamp(material.roughness, 0.05, 1.0), sqrt(1.0 - ndotv));
 	const vec4 m = ltcLookup(uv, 0);
 	const vec2 fresnel = ltcLookup(uv, 64).xy;
-	const vec3 f0 = mix(vec3(0.04), material.base_color, material.metalness);
+	vec3 f0 = mix(vec3(0.04), material.base_color, material.metalness);
+#ifdef LTC_RECONSTRUCTION_LOBES
+	if (ltc_white_lobe) f0 = vec3(1.0);
+#endif
 	amplitude = max(f0 * fresnel.x + (vec3(1.0) - f0) * fresnel.y, vec3(0.0));
 	const mat3 inverse_ltc = mat3(vec3(m.x, 0.0, m.y), vec3(0.0, 1.0, 0.0), vec3(m.z, 0.0, m.w));
 	const vec3 projected = V - N * ndotv;
@@ -47,6 +57,9 @@ mat3 ltcSpecularTransform(vec3 N, vec3 V, float ndotv, MaterialProperties materi
 }
 
 float ltcDiffuseAmplitude(vec3 L, vec3 V, MaterialProperties material) {
+#ifdef LTC_RECONSTRUCTION_LOBES
+	if (ltc_white_lobe) return 1.0;
+#endif
 	const vec3 half_sum = L + V;
 	const float hdotv = dot(half_sum, half_sum) > 1e-10 ? abs(dot(normalize(half_sum), V)) : 0.0;
 	return (1.0 - material.metalness) * 0.96 * (1.0 - pow(clamp(1.0 - hdotv, 0.0, 1.0), 5.0));
@@ -122,6 +135,9 @@ void accumulatePolygonLightLtc(PolygonLight poly, vec3 P, vec3 N, vec3 V,
 	const vec3 shadow_offset = mix(first, mix(b, c, v), r);
 	const float shadow_dist = length(shadow_offset);
 	if (shadow_dist <= 1e-6) return;
+#ifdef LTC_RECONSTRUCTION_LOBES
+	ltc_visibility_sample = vec4(shadow_offset / shadow_dist, shadow_dist);
+#endif
 #ifndef HEITZ_SHADOWS
 	if (shadowed(P, shadow_offset / shadow_dist, shadow_dist)) return;
 #endif
@@ -215,6 +231,9 @@ void accumulatePointLightLtc(PointLight light, vec3 P, vec3 N, vec3 V,
 	const vec2 shadow_random = vec2(rand01(), rand01());
 #endif
 	const vec3 shadow_direction = normalize(basis * sampleConeZ(shadow_random, cos_radius));
+#ifdef LTC_RECONSTRUCTION_LOBES
+	ltc_visibility_sample = vec4(shadow_direction, distance);
+#endif
 #ifndef HEITZ_SHADOWS
 	if (environment ? shadowedSky(P, shadow_direction)
 	                : shadowed(P, shadow_direction, distance + shadow_offset_fudge)) {

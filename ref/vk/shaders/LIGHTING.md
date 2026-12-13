@@ -114,8 +114,8 @@ auto exposure. Projected direct history uses linear radiance before exposure.
 ## Experimental near light + temporal ReSTIR
 
 `rt_direct_ris 1` selects a separate graph (`rt_ris.meat`). Its direct-light
-result goes straight to the compositor: no Heitz, projected temporal filter,
-additional direct-light denoising. Reprojection reuses the existing GI/reflection
+result uses the experimental LTC lobe spatial reconstruction described below.
+There is no Heitz, SH or additional temporal accumulation of direct radiance. Reprojection reuses the existing GI/reflection
 donor maps, including their swaps and duplicate-donor removal. `rt_direct_ris 0` restores the
 original graph. Indirect lighting and volumetrics keep their existing paths.
 
@@ -150,7 +150,7 @@ emitter's angular footprint, and clamp selection roughness from below. A small
 positive specular floor retains support when a light's center misses a narrow
 highlight. Final lighting retains the material's original roughness.
 
-The graph executes three separate compute passes, in order:
+The graph executes four separate compute passes, in order:
 
 1. `direct_ris_reproject`: read diffuse/specular donors from the shared
    `lc_path_reproject_shuffled` map, then repair the saved light ID
@@ -168,6 +168,11 @@ The graph executes three separate compute passes, in order:
    including a zero-weight one, increments M. Normalize with `W=sum/(M*target)`.
 3. `direct_ris_shade`: evaluate mandatory lighting and shade the two selected
    residual lights with LTC and shadow rays. Matching selections share shading.
+   Mandatory lighting is stored separately. Residual outputs contain the weighted
+   LTC lobe and the actual visibility-ray direction/distance, including blocked
+   rays with zero radiance.
+4. `direct_ris_spatial`: reconstruct diffuse/specular lobes using the existing
+   eight-tap rotated reflection Poisson pattern, then add mandatory lighting.
 
 Historical mass is `target_current * W_previous * M_previous`. There is **no
 hard cap** on M or reservoir age. The 2000-update history is a statistical
@@ -196,9 +201,42 @@ the original ID is retained. No cluster-wide restart is performed when dynamic
 lights change the list. No visibility rays are present in the first two compiled
 ReSTIR stages.
 
+### Experimental direct LTC lobe reconstruction
+
+With `rt_direct_ris_spatial 1`, residual specular uses LTC for a white metal:
+F0=1, original material roughness, unchanged LTC transform/integral. Thus no
+source-material tint or angular Fresnel is baked into the lobe. Diffuse stores
+its existing geometric LTC integral without ltcDiffuseAmplitude. Both signals
+already include the complementary near mask, visibility and reservoir W.
+
+Reconstruction transfers the sampled endpoint to the receiving pixel. Specular
+uses reflection's roughness/distance screen radius, angular Phong spot footprint,
+bounded symmetric response gain and response-weight normalization. These functions
+and constants are shared with reflection. Receiver Fresnel and F0 are applied to
+each contribution separately from gain normalization so they are not canceled.
+Diffuse uses a cosine lobe with the same bounded symmetric gain/normalization,
+a fixed 8-pixel radius, and the receiving material's diffuse transmission factor.
+Diffuse base color remains applied once in the existing compositor.
+
+Diffuse surface acceptance uses the existing GI geometry-normal/tangent-plane
+test. Specular uses reflection's depth, shading-normal, roughness and mutual-horizon
+weights. Reflection hit-bounds/dedup heuristics are not used: direct lobes can
+come from different emitters. Accepted zero-valued shadow samples and empty
+proposals remain in normalization. No extra visibility rays, SH conversion,
+firefly rejection or direct-radiance temporal filter are added by this experiment.
+
+`rt_direct_ris_spatial 0` restores the original material-shaded LTC RIS path;
+near and residual are combined before half-float storage, as before. This bypass
+allows comparison without changing reservoir selection/history. Non-RIS graph
+variants keep their original shading and denoising.
+
 Controls (defaults):
 
 - `rt_direct_ris 0`: opt in with `1`.
+- `rt_direct_ris_spatial 1`: enable the experimental lobe gather; 0 bypasses it.
+- `rt_direct_ris_diffuse_radius 8`: diffuse Poisson radius in pixels; 0 uses center.
+- `rt_direct_ris_specular_radius_scale 1`: multiplier on reflection's computed
+  specular radius; 0 uses center.
 - `rt_direct_ris_threshold 0.25`: smaller values enlarge the mandatory radius.
 - `rt_direct_ris_roughness 0.35`: minimum selection roughness, not final roughness.
 - `rt_direct_ris_confidence_ratio 0.3`: allowed relative brightness deviation

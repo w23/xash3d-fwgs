@@ -290,7 +290,9 @@ struct UniformBuffer {
 	STRUCT FogVolume fog_volumes[MAX_FOG_VOLUMES];
 	vec4 direct_ris; // Geometric threshold, target roughness floor, confidence ratio, near sampler (1=projected).
 	float direct_ris_restart_probability;
-	PAD(3)
+	uint direct_ris_spatial;
+	float direct_ris_diffuse_radius;
+	float direct_ris_specular_radius_scale;
 
 };
 
