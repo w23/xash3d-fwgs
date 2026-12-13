@@ -29,6 +29,7 @@ enum {
 	VCombufScopeFlag_PerfQuery = (1<<0),
 };
 int R_VkCombufScopeBegin(vk_combuf_t*, int scope_id, uint32_t flags);
+int R_VkCombufScopeBeginAtStage(vk_combuf_t*, int scope_id, uint32_t flags, VkPipelineStageFlagBits pipeline_stage);
 void R_VkCombufScopeEnd(vk_combuf_t*, int begin_index, VkPipelineStageFlagBits pipeline_stage);
 
 // Non-null counters enable perf query for the set of counters, NULL+0 -- disable.
