@@ -18,6 +18,8 @@ layout(set = 0, binding = 12, rgba8) uniform readonly image2D material_rmxx;
 layout(set = 0, binding = 13, rgba8) uniform readonly image2D base_color_a;
 layout(set = 0, binding = 14, rgba32f) uniform readonly image2D geometry_prev_position;
 #if defined(RIS_REPROJECT)
+layout(set = 0, binding = 48, rgba32f) uniform readonly image2D prev_temporal_direct_ris_uv;
+layout(set = 0, binding = 49, rgba32f) uniform writeonly image2D out_ris_reproject_uv;
 layout(set = 0, binding = 43, rgba32f) uniform readonly image2D lc_path_reproject_shuffled;
 layout(set = 0, binding = 37, rgba32f) uniform readonly image2D prev_temporal_direct_ris_diffuse;
 layout(set = 0, binding = 38, rgba32f) uniform readonly image2D prev_temporal_direct_ris_specular;
@@ -26,6 +28,8 @@ layout(set = 0, binding = 40, rgba32f) uniform writeonly image2D out_ris_reproje
 layout(set = 0, binding = 41, rgba32f) uniform writeonly image2D out_ris_reproject_specular;
 layout(set = 0, binding = 42, rgba32f) uniform writeonly image2D out_ris_reproject_meta;
 #elif defined(RIS_CANDIDATES_PASS)
+layout(set = 0, binding = 48, rgba32f) uniform readonly image2D ris_reproject_uv;
+layout(set = 0, binding = 49, rgba32f) uniform writeonly image2D out_temporal_direct_ris_uv;
 layout(set = 0, binding = 37, rgba32f) uniform readonly image2D ris_reproject_diffuse;
 layout(set = 0, binding = 38, rgba32f) uniform readonly image2D ris_reproject_specular;
 layout(set = 0, binding = 39, rgba32f) uniform readonly image2D ris_reproject_meta;
@@ -33,6 +37,7 @@ layout(set = 0, binding = 40, rgba32f) uniform writeonly image2D out_temporal_di
 layout(set = 0, binding = 41, rgba32f) uniform writeonly image2D out_temporal_direct_ris_specular;
 layout(set = 0, binding = 42, rgba32f) uniform writeonly image2D out_temporal_direct_ris_meta;
 #else
+layout(set = 0, binding = 48, rgba32f) uniform readonly image2D temporal_direct_ris_uv;
 layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_ris_near_diffuse;
 layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_ris_near_specular;
 layout(set = 0, binding = 37, rgba32f) uniform readonly image2D temporal_direct_ris_diffuse;
@@ -62,11 +67,11 @@ layout(set = 0, binding = 33, std430) readonly buffer Vertices { Vertex a[]; } v
 #include "light.glsl"
 
 
-// Reservoirs select light identities, not points on emitters. Visibility is
-// sampled only during final shading, and is never part of a reservoir target.
+// Reservoirs carry a light identity and a persistent vec2 surface sample.
+// Visibility is tested only during final shading, never during candidate selection.
 // IDs 1..256 are point/spot lights; IDs 257..512 are polygon lights.
 const uint RIS_POLYGON = 257u;
-const float RIS_VERSION = 6.0;
+const float RIS_VERSION = 7.0;
 const uint RIS_CANDIDATES = 16u;
 
 struct DirectReservoir {
@@ -74,6 +79,7 @@ struct DirectReservoir {
     float sum;
     float target;
     float count;
+    vec2 uv;
 };
 
 float nearMask(vec3 delta, float area) {
@@ -137,13 +143,33 @@ vec2 residualTarget(uint id, vec3 P, vec3 N, vec3 V, MaterialProperties material
     return base * vec2(1.0, specular);
 }
 
-void offer(inout DirectReservoir r, uint id, float target, float mass) {
-    if (!(mass > 0.0) || isnan(mass) || isinf(mass)) return;
+bool offer(inout DirectReservoir r, uint id, float target, float mass) {
+    if (!(mass > 0.0) || isnan(mass) || isinf(mass)) return false;
     r.sum += mass;
     if (rand01() * r.sum < mass) {
         r.id = id;
         r.target = target;
+        return true;
     }
+    return false;
+}
+
+// Polygon UV parametrizes the triangle fan. Sphere UV encodes a source-local
+// surface normal, obtained from the existing visible-cone proposal at creation.
+// This conversion runs only when a fresh candidate wins a reservoir.
+vec2 freshSurfaceUV(uint id, vec3 P, vec2 xi) {
+    if (id >= RIS_POLYGON) return xi;
+    PointLight light = lights.m.point_lights[id - 1u];
+    vec3 delta = light.origin_r2.xyz - P;
+    float d2 = dot(delta, delta), r2 = light.origin_r2.w;
+    if (r2 <= 0.0 || d2 <= r2) return xi;
+    float d = sqrt(d2), r = sqrt(r2);
+    mat3 basis = orthonormalBasisZ(delta / d);
+    vec3 local_ray = sampleConeZ(xi, sqrt(max(1.0 - r2 / d2, 0.0)));
+    float discriminant = max(r2 - d2 * dot(local_ray.xy, local_ray.xy), 0.0);
+    float t = d * local_ray.z - sqrt(discriminant);
+    vec3 local_normal = vec3(local_ray.xy * t, local_ray.z * t - d) / r;
+    return normalEncode(normalize(basis * local_normal));
 }
 
 vec4 encodeReservoir(DirectReservoir r) {
@@ -178,7 +204,7 @@ uint repairLightId(uint id, float hash) {
     return id;
 }
 
-void replay(inout DirectReservoir r, vec4 old, float old_target, bool specular,
+void replay(inout DirectReservoir r, vec4 old, vec2 old_uv, float old_target, bool specular,
     vec3 P, vec3 N, vec3 V, MaterialProperties material) {
     if (any(isnan(old)) || any(isinf(old)) || old.z <= 0.0) return;
     if (old.x == 0.0 && old.y == 0.0 && old_target == 0.0) {
@@ -195,7 +221,7 @@ void replay(inout DirectReservoir r, vec4 old, float old_target, bool specular,
     // Keep the full M otherwise; do not continuously damp historical counts.
     if (abs(t - old_target) > ubo.ubo.direct_ris.z * old_target) return;
     float count = old.z;
-    offer(r, id, t, t * old.y * count);
+    if (offer(r, id, t, t * old.y * count)) r.uv = old_uv;
     r.count = count;
 }
 
@@ -207,7 +233,8 @@ void replayDonor(inout DirectReservoir r, ivec2 source, bool specular,
     if (meta.z != RIS_VERSION || meta.w != float(((ubo.ubo.frame_counter - 1u) & 65535u) + 1u)) return;
     vec4 history = specular ? imageLoad(prev_temporal_direct_ris_specular, source)
         : imageLoad(prev_temporal_direct_ris_diffuse, source);
-    replay(r, history, specular ? meta.y : meta.x, specular, P, N, V, material);
+    vec4 uv = imageLoad(prev_temporal_direct_ris_uv, source);
+    replay(r, history, specular ? uv.zw : uv.xy, specular ? meta.y : meta.x, specular, P, N, V, material);
 }
 #endif
 
@@ -291,7 +318,7 @@ void shadeNear(uint id, vec3 P, vec3 N, vec3 V, MaterialProperties material,
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ubo.ubo.res))) return;
-    DirectReservoir rd = DirectReservoir(0u, 0.0, 0.0, 0.0), rs = rd;
+    DirectReservoir rd = DirectReservoir(0u, 0.0, 0.0, 0.0, vec2(0)), rs = rd;
     vec4 metadata = vec4(0);
     vec3 diffuse = vec3(0), specular = vec3(0);
 #if defined(RIS_SHADE)
@@ -327,8 +354,9 @@ void main() {
 #elif defined(RIS_CANDIDATES_PASS)
         vec4 dr = imageLoad(ris_reproject_diffuse, pixel), sr = imageLoad(ris_reproject_specular, pixel);
         vec4 meta = imageLoad(ris_reproject_meta, pixel);
-        rd = DirectReservoir(uint(dr.x), dr.y, meta.x, dr.z);
-        rs = DirectReservoir(uint(sr.x), sr.y, meta.y, sr.z);
+        vec4 uv = imageLoad(ris_reproject_uv, pixel);
+        rd = DirectReservoir(uint(dr.x), dr.y, meta.x, dr.z, uv.xy);
+        rs = DirectReservoir(uint(sr.x), sr.y, meta.y, sr.z, uv.zw);
         uint cluster;
         uint points = 0u, polygons = 0u;
         if (clusterAt(P, cluster)) {
@@ -348,8 +376,14 @@ void main() {
             uint id = polygon ? RIS_POLYGON + index : index + 1u;
             vec2 target = residualTarget(id, P, N, V, material);
             // Uniform light proposal q=1/N. Standard streaming RIS mass=t/q.
-            offer(rd, id, target.x, target.x * float(total));
-            offer(rs, id, target.y, target.y * float(total));
+            vec2 xi = vec2(rand01(), rand01());
+            bool accept_diffuse = offer(rd, id, target.x, target.x * float(total));
+            bool accept_specular = offer(rs, id, target.y, target.y * float(total));
+            if (accept_diffuse || accept_specular) {
+                vec2 uv = freshSurfaceUV(id, P, xi);
+                if (accept_diffuse) rd.uv = uv;
+                if (accept_specular) rs.uv = uv;
+            }
         }
 #else
         // All visibility rays, including mandatory lighting, belong to stage 3.
@@ -370,19 +404,24 @@ void main() {
         ltc_white_lobe = ubo.ubo.direct_ris_spatial != 0u;
         vec4 dh = imageLoad(temporal_direct_ris_diffuse, pixel), sh = imageLoad(temporal_direct_ris_specular, pixel);
         uint did = uint(dh.x), sid = uint(sh.x);
+        vec4 selected_uv = imageLoad(temporal_direct_ris_uv, pixel);
+        bool same_sample = did == sid && all(equal(selected_uv.xy, selected_uv.zw));
+        ltc_use_saved_sample = true;
         vec3 d, s;
         if (did != 0u) {
+            ltc_saved_sample_uv = selected_uv.xy;
             shadeLtc(did, P, N, V, material, d, s);
             float residual = did >= RIS_POLYGON ? 1.0 - polygonNear(lights.m.polygons[did - RIS_POLYGON], P)
                 : 1.0 - pointNear(lights.m.point_lights[did - 1u], P);
             lobe_diffuse.rgb = d * (residual * dh.y);
             sample_diffuse = ltc_visibility_sample;
-            if (sid == did) {
+            if (same_sample) {
                 lobe_specular.rgb = s * (residual * sh.y);
                 sample_specular = ltc_visibility_sample;
             }
         }
-        if (sid != 0u && sid != did) {
+        if (sid != 0u && !same_sample) {
+            ltc_saved_sample_uv = selected_uv.zw;
             shadeLtc(sid, P, N, V, material, d, s);
             float residual = sid >= RIS_POLYGON ? 1.0 - polygonNear(lights.m.polygons[sid - RIS_POLYGON], P)
                 : 1.0 - pointNear(lights.m.point_lights[sid - 1u], P);
@@ -396,11 +435,13 @@ void main() {
     imageStore(out_ris_reproject_diffuse, pixel, encodeRaw(rd));
     imageStore(out_ris_reproject_specular, pixel, encodeRaw(rs));
     imageStore(out_ris_reproject_meta, pixel, metadata);
+    imageStore(out_ris_reproject_uv, pixel, vec4(rd.uv, rs.uv));
 #elif defined(RIS_CANDIDATES_PASS)
     // W=sum/(M*target). History stores the unshadowed selected light and W.
     imageStore(out_temporal_direct_ris_diffuse, pixel, encodeReservoir(rd));
     imageStore(out_temporal_direct_ris_specular, pixel, encodeReservoir(rs));
     imageStore(out_temporal_direct_ris_meta, pixel, metadata);
+    imageStore(out_temporal_direct_ris_uv, pixel, vec4(rd.uv, rs.uv));
 #else
     // Preserve the original raw RIS composition before half-float storage.
     // The disabled reconstruction path must not introduce an extra rounding

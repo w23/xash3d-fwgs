@@ -10,6 +10,8 @@ layout(set = 0, binding = 36) uniform sampler2D ltc_lut;
 // keeps its original material. A white metal has unit Fresnel for every angle.
 bool ltc_white_lobe = false;
 vec4 ltc_visibility_sample = vec4(0.0); // Actual shadow-ray direction, distance.
+bool ltc_use_saved_sample = false;
+vec2 ltc_saved_sample_uv = vec2(0.0);
 #endif
 
 vec4 ltcLookup(vec2 uv, int row_offset) {
@@ -120,7 +122,23 @@ void accumulatePolygonLightLtc(PolygonLight poly, vec3 P, vec3 N, vec3 V,
 		if (selection <= 0.0) { triangle = i; break; }
 	}
 #else
-	const uint triangle = 1u + min(uint(rand01() * float(count - 2u)), count - 3u);
+	uint triangle;
+	float r, v;
+#ifdef LTC_RECONSTRUCTION_LOBES
+	if (ltc_use_saved_sample) {
+		// Split u into a triangle index and an independent radial coordinate.
+		// This retains the existing uniform-fan-triangle sampling distribution.
+		float sector = min(ltc_saved_sample_uv.x * float(count - 2u), float(count - 2u) - 1e-6);
+		triangle = 1u + uint(sector);
+		r = sqrt(fract(sector));
+		v = ltc_saved_sample_uv.y;
+	} else
+#endif
+	{
+		triangle = 1u + min(uint(rand01() * float(count - 2u)), count - 3u);
+		r = sqrt(rand01());
+		v = rand01();
+	}
 	const vec3 first = lights.m.polygon_vertices[offset].xyz - P;
 #endif
 	const vec3 b = lights.m.polygon_vertices[offset + triangle].xyz - P;
@@ -128,9 +146,6 @@ void accumulatePolygonLightLtc(PolygonLight poly, vec3 P, vec3 N, vec3 V,
 #ifdef HEITZ_SHADOWS
 	const float r = sqrt(shadow_random.x);
 	const float v = shadow_random.y;
-#else
-	const float r = sqrt(rand01());
-	const float v = rand01();
 #endif
 	const vec3 shadow_offset = mix(first, mix(b, c, v), r);
 	const float shadow_dist = length(shadow_offset);
@@ -225,18 +240,31 @@ void accumulatePointLightLtc(PointLight light, vec3 P, vec3 N, vec3 V,
 	}
 
 	const mat3 basis = orthonormalBasisZ(axis);
+	vec3 shadow_direction;
+	float shadow_distance = distance;
+#ifdef LTC_RECONSTRUCTION_LOBES
+	if (ltc_use_saved_sample && !environment) {
+		vec3 target = light.origin_r2.xyz + sqrt(light.origin_r2.w) * normalDecode(ltc_saved_sample_uv);
+		vec3 to_sample = target - P;
+		shadow_distance = length(to_sample);
+		if (shadow_distance <= 1e-6) return;
+		shadow_direction = to_sample / shadow_distance;
+	} else
+#endif
+	{
 #ifdef HEITZ_SHADOWS
 	const vec2 shadow_random = heitzLightRandom().xy;
 #else
 	const vec2 shadow_random = vec2(rand01(), rand01());
 #endif
-	const vec3 shadow_direction = normalize(basis * sampleConeZ(shadow_random, cos_radius));
+	shadow_direction = normalize(basis * sampleConeZ(shadow_random, cos_radius));
+	}
 #ifdef LTC_RECONSTRUCTION_LOBES
-	ltc_visibility_sample = vec4(shadow_direction, distance);
+	ltc_visibility_sample = vec4(shadow_direction, shadow_distance);
 #endif
 #ifndef HEITZ_SHADOWS
 	if (environment ? shadowedSky(P, shadow_direction)
-	                : shadowed(P, shadow_direction, distance + shadow_offset_fudge)) {
+	                : shadowed(P, shadow_direction, shadow_distance + shadow_offset_fudge)) {
 		return;
 	}
 
