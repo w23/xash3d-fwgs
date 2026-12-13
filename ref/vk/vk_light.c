@@ -1,4 +1,5 @@
 #include "vk_light.h"
+#include "vk_cvar.h"
 #include "vulkan/VBuffer.h"
 #include "vk_mapents.h"
 #include "r_textures.h"
@@ -74,6 +75,7 @@ typedef struct {
 
 enum {
 	LightFlag_Environment = 0x1,
+	LightFlag_FullDirect = 0x2,
 };
 
 typedef struct {
@@ -124,6 +126,7 @@ static struct {
 	// TODO depend on producer->produce(ctx.frame_sequence)
 	uint32_t frame_sequence;
 	Producer producer;
+	float near_threshold;
 
 	struct {
 		int dirty_cells;
@@ -943,7 +946,8 @@ void RT_LightAddFlashlight(const struct cl_entity_s *ent, qboolean local_player 
 	*/
 
 	const float solid_angle_unused = 0.;
-	addSpotLight(&le, radius, 0, solid_angle_unused, hack_attenuation, false);
+	const int index = addSpotLight(&le, radius, 0, solid_angle_unused, hack_attenuation, false);
+	if (index >= 0) g_lights_.point_lights[index].flags |= LightFlag_FullDirect;
 }
 
 static float sphereSolidAngleFromDistDiv2Pi(float r, float d) {
@@ -1276,6 +1280,31 @@ void RT_LightsFrameBegin( void ) {
 	}
 }
 
+float RT_LightsNearThreshold( void ) {
+	const float value = rt_direct_ris_threshold->value;
+	return isfinite(value) ? bound(0.0001f, value, 16.f) : 0.25f;
+}
+
+// Conservative sphere/AABB and emitting-half-space/AABB tests. CPU directions
+// point out of spotlights; the uploaded shader directions have the opposite sign.
+static qboolean nearLightIntersectsCell( int cell_index, const vec3_t origin,
+	float radius2, const float *emitting_normal ) {
+	const int coordinates[3] = {cell_index % g_lights_.grid.size[0],
+		(cell_index / g_lights_.grid.size[0]) % g_lights_.grid.size[1],
+		cell_index / (g_lights_.grid.size[0] * g_lights_.grid.size[1])};
+	float distance2 = 0.f, plane_max = 0.f;
+	for (int axis = 0; axis < 3; ++axis) {
+		const float low = (coordinates[axis] + g_lights_.grid.min_cell[axis]) * LIGHT_GRID_CELL_SIZE;
+		const float high = low + LIGHT_GRID_CELL_SIZE;
+		const float delta = Q_max(low - origin[axis], Q_max(origin[axis] - high, 0.f));
+		distance2 += delta * delta;
+		if (emitting_normal) {
+			plane_max += emitting_normal[axis] * ((emitting_normal[axis] >= 0.f ? high : low) - origin[axis]);
+		}
+	}
+	return distance2 <= radius2 && (!emitting_normal || plane_max >= -0.01f);
+}
+
 static void uploadGridRange( int begin, int end ) {
 	const int count = end - begin;
 	ASSERT( count > 0 );
@@ -1300,6 +1329,27 @@ static void uploadGridRange( int begin, int end ) {
 		dst->num_polygons = src->num_polygons;
 		memcpy(dst->point_lights, src->point_lights, sizeof(uint8_t) * src->num_point_lights);
 		memcpy(dst->polygons, src->polygons, sizeof(uint8_t) * src->num_polygons);
+		// Partition only the upload. The CPU lists retain their static/dynamic suffix.
+		for (int j = 0; j < dst->num_point_lights; ++j) {
+			const uint8_t index = dst->point_lights[j];
+			const vk_point_light_t *light = &g_lights_.point_lights[index];
+			const float radius2 = M_PI * light->radius * light->radius / g_lights_.near_threshold;
+			const float *normal = light->stopdot2_or_costheta >= 0.f ? light->dir : NULL;
+			if ((light->flags & (LightFlag_Environment | LightFlag_FullDirect)) ||
+				nearLightIntersectsCell(i + begin, light->origin, radius2, normal)) {
+				dst->point_lights[j] = dst->point_lights[dst->num_near_point_lights];
+				dst->point_lights[dst->num_near_point_lights++] = index;
+			}
+		}
+		for (int j = 0; j < dst->num_polygons; ++j) {
+			const uint8_t index = dst->polygons[j];
+			const rt_light_polygon_t *light = &g_lights_.polygons[index];
+			if (nearLightIntersectsCell(i + begin, light->center,
+				light->area / g_lights_.near_threshold, light->plane)) {
+				dst->polygons[j] = dst->polygons[dst->num_near_polygons];
+				dst->polygons[dst->num_near_polygons++] = index;
+			}
+		}
 	}
 
 	R_VkBufferUnlock( locked );
@@ -1373,6 +1423,7 @@ static void uploadPointLights( struct LightsMetadata *metadata ) {
 		dst->dir_stopdot2[3] = src->stopdot2_or_costheta;
 
 		dst->environment = !!(src->flags & LightFlag_Environment);
+		dst->full_direct = !!(src->flags & LightFlag_FullDirect);
 	}
 }
 
@@ -1397,6 +1448,12 @@ static void VK_LightsUpload( struct vk_combuf_s *combuf ) {
 
 	R_VkBufferUnlock( locked );
 
+	const float threshold = RT_LightsNearThreshold();
+	if (threshold != g_lights_.near_threshold) {
+		g_lights_.near_threshold = threshold;
+		for (int i = 0; i < g_lights_.grid.cells; ++i)
+			g_lights_.cells[i].frame_sequence = g_lights_.frame_sequence;
+	}
 	uploadGrid();
 
 	g_lights_.frame_sequence++;

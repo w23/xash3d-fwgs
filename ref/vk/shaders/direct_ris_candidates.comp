@@ -1,0 +1,4 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define RIS_CANDIDATES_PASS
+#include "direct_ris.glsl"

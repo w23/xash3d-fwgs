@@ -164,7 +164,8 @@ struct PointLight {
 
 	// TODO move to either dedicated array, or section of array (by-index type delimiter)
 	uint environment; // Is directional-only environment light
-	PAD(3)
+	uint full_direct; // Flashlights bypass the local-light reservoir.
+	PAD(2)
 };
 
 struct PolygonLight {
@@ -193,6 +194,8 @@ struct LightsMetadata {
 struct LightCluster {
 	uint8_t num_point_lights;
 	uint8_t num_polygons;
+	uint8_t num_near_point_lights;
+	uint8_t num_near_polygons;
 	uint8_t point_lights[MAX_VISIBLE_POINT_LIGHTS];
 	uint8_t polygons[MAX_VISIBLE_SURFACE_LIGHTS];
 };
@@ -284,6 +287,9 @@ struct UniformBuffer {
 	float volumetric_distance;
 	float water_volume_cone;
 	STRUCT FogVolume fog_volumes[MAX_FOG_VOLUMES];
+	vec4 direct_ris; // Geometric threshold, target roughness floor, confidence ratio, near sampler (1=projected).
+	float direct_ris_restart_probability;
+	PAD(3)
 
 };
 

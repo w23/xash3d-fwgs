@@ -753,7 +753,10 @@ def loadPipelines():
 	variant = args.variant or next(iter(variants), None)
 	aliases = variants[variant].get('aliases', {}) if variant is not None else {}
 	for k, v in pipelines_desc.items():
-		if v.get('template') or (variant is not None and v.get('bypass') == variant):
+		bypass = v.get('bypass', [])
+		if isinstance(bypass, str):
+			bypass = [bypass]
+		if v.get('template') or (variant is not None and variant in bypass):
 			continue
 		pipeline = parsePipeline(pipelines_desc, k, v)
 		if 'dispatch' in v:

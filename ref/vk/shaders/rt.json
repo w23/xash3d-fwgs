@@ -11,6 +11,12 @@
 				"direct_diffuse": "temporal_projected_diffuse",
 				"direct_specular": "temporal_projected_specular"
 			}
+		},
+		"ris": {
+			"aliases": {
+				"direct_diffuse": "ris_direct_diffuse",
+				"direct_specular": "ris_direct_specular"
+			}
 		}
 	},
 	"$images": {
@@ -111,94 +117,106 @@
 		"comp": "volumetric_spatial"
 	},
 	"light_direct_poly": {
-		"bypass": "projected",
+		"bypass": ["projected", "ris"],
 		"comp": "ray_light_direct_poly"
 	},
 	"light_direct_point": {
-		"bypass": "projected",
+		"bypass": ["projected", "ris"],
 		"comp": "ray_light_direct_point"
 	},
 	"heitz_shadow_prepare": {
-		"bypass": "projected",
+		"bypass": ["projected", "ris"],
 		"comp": "heitz_shadow_prepare"
 	},
 	"heitz_shadow_noise": {
-		"bypass": "projected",
+		"bypass": ["projected", "ris"],
 		"comp": "heitz_shadow_noise"
 	},
 	"heitz_shadow_noise_blur": {
-		"bypass": "projected",
+		"bypass": ["projected", "ris"],
 		"comp": "heitz_shadow_noise_blur"
 	},
 	"heitz_shadow_horizontal": {
-		"bypass": "projected",
+		"bypass": ["projected", "ris"],
 		"comp": "heitz_shadow_horizontal"
 	},
 	"heitz_shadow_vertical": {
-		"bypass": "projected",
+		"bypass": ["projected", "ris"],
 		"comp": "heitz_shadow_vertical"
 	},
 	"projected_direct_polygon": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"comp": "projected_direct_polygon"
 	},
 	"projected_direct_point": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"comp": "projected_direct_point"
 	},
 	"projected_direct_donor": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"dispatch": "projected_blocks",
 		"comp": "projected_direct_donor"
 	},
 	"projected_relight_polygon": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"dispatch": "projected_blocks",
 		"comp": "projected_relight_polygon"
 	},
 	"projected_relight_point": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"dispatch": "projected_blocks",
 		"comp": "projected_relight_point"
 	},
 	"projected_direct_gradient": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"dispatch": "projected_blocks",
 		"comp": "projected_direct_gradient"
 	},
 	"projected_direct_atrous1": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"dispatch": "projected_blocks",
 		"comp": "projected_direct_atrous1"
 	},
 	"projected_direct_atrous2": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"dispatch": "projected_blocks",
 		"comp": "projected_direct_atrous2"
 	},
 	"projected_direct_atrous4": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"dispatch": "projected_blocks",
 		"comp": "projected_direct_atrous4"
 	},
 	"projected_direct_atrous8": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"dispatch": "projected_blocks",
 		"comp": "projected_direct_atrous8"
 	},
 	"projected_direct_atrous16": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"dispatch": "projected_blocks",
 		"comp": "projected_direct_atrous16"
 	},
 	"projected_direct_confidence": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"dispatch": "projected_blocks",
 		"comp": "projected_direct_confidence"
 	},
 	"projected_direct_temporal": {
-		"bypass": "heitz",
+		"bypass": ["heitz", "ris"],
 		"comp": "projected_direct_temporal"
+	},
+	"direct_ris_reproject": {
+		"bypass": ["heitz", "projected"],
+		"comp": "direct_ris_reproject"
+	},
+	"direct_ris_candidates": {
+		"bypass": ["heitz", "projected"],
+		"comp": "direct_ris_candidates"
+	},
+	"direct_ris_shade": {
+		"bypass": ["heitz", "projected"],
+		"comp": "direct_ris_shade"
 	},
 	"mix_direct": {
 		"comp": "mix_direct"

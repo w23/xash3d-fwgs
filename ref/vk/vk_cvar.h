@@ -54,6 +54,11 @@ void VK_LoadCvarsAfterInit( void );
 	X(rt_gi_poisson) \
 	X(rt_disable_reprojection) \
 	X(rt_projected_sampling) \
+	X(rt_direct_ris) \
+	X(rt_direct_ris_threshold) \
+	X(rt_direct_ris_roughness) \
+	X(rt_direct_ris_confidence_ratio) \
+	X(rt_direct_ris_history) \
 
 #define EXTERN_CVAR(cvar) extern cvar_t *cvar;
 DECLARE_CVAR(EXTERN_CVAR)

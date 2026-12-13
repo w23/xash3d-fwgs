@@ -111,6 +111,90 @@ Temporal histories reset when the resolution or signal settings change.
 The analytic shadow noise estimator and final compositor share previous-frame
 auto exposure. Projected direct history uses linear radiance before exposure.
 
+## Experimental near light + temporal ReSTIR
+
+`rt_direct_ris 1` selects a separate graph (`rt_ris.meat`). Its direct-light
+result goes straight to the compositor: no Heitz, projected temporal filter,
+spatial reservoir swaps or additional denoising. `rt_direct_ris 0` restores the
+original graph. Indirect lighting and volumetrics keep their existing paths.
+
+Each cluster has separate mandatory prefixes for point/spot and polygon lights.
+The CPU conservatively intersects the cell AABB with a sphere, additionally
+rejecting cells wholly behind a polygon's emitting plane or a spot's forward
+hemisphere (for cones no wider than a hemisphere). It partitions only the GPU
+upload, preserving the CPU's static/dynamic list boundaries and the full tail.
+
+The split radius is `sqrt(area / rt_direct_ris_threshold)`. Polygon area is
+the uploaded area; spherical/spot lights use their projected disk area
+`pi * emitter_radius^2`. This is a geometric threshold relative to the emitter's
+brightness, independent of intensity, material and exposure. The mandatory
+mask is one through 75% of the radius, then smoothly falls to zero at the radius.
+The residual uses exactly its complement in both selection and final shading.
+Sun/environment lights and flashlights are evaluated fully outside reservoirs.
+
+The mandatory sampler is projected solid angle / visible disk when
+`rt_projected_sampling 1`; `0` or `2` uses LTC. Residual shading always uses LTC.
+These are different lighting approximations, so projected/LTC transitions can
+show their approximation differences even with complementary masks. Mode `2`
+is an explicit LTC choice for this experiment; outside it the existing boolean
+interpretation of `rt_projected_sampling` is unchanged.
+
+Each pixel draws 16 random light candidates with replacement from the union of
+both cluster lists and updates separate diffuse/specular reservoirs. The proposal
+PDF is `1 / cluster_light_count`, so each streaming mass is `target / PDF`.
+Zero-weight proposals still count toward the 16 fresh proposals. There is no full
+cluster traversal to evaluate candidate targets. Diffuse targets omit the
+receiver normal. Specular targets use the shading normal, broaden GGX by the
+emitter's angular footprint, and clamp selection roughness from below. A small
+positive specular floor retains support when a light's center misses a narrow
+highlight. Final lighting retains the material's original roughness.
+
+The graph executes three separate compute passes, in order:
+
+1. `direct_ris_reproject`: reproject both reservoirs, repair the saved light ID
+   using its center hash and adjacent IDs, and re-evaluate the selected target.
+   Provisional confidence resets a reservoir when its brightness target changes
+   by more than `rt_direct_ris_confidence_ratio * previous_target` in either
+   direction (default 0.3, allowing 0.7..1.3 times the previous brightness).
+   Otherwise its full proposal count is retained. There is no continuous M
+   damping, depth/normal test, or cluster-membership rejection. Each lobe
+   independently restarts with probability `1 / rt_direct_ris_history` per update
+   (default `1/2000`). Changing this cvar changes the probability without forcing
+   a history reset.
+2. `direct_ris_candidates`: stream 16 stochastic light proposals into each
+   reprojected reservoir, using mass `target / proposal_pdf`. Every proposal,
+   including a zero-weight one, increments M. Normalize with `W=sum/(M*target)`.
+3. `direct_ris_shade`: evaluate mandatory lighting and shade the two selected
+   residual lights with LTC and shadow rays. Matching selections share shading.
+
+Historical mass is `target_current * W_previous * M_previous`. There is **no
+hard cap** on M or reservoir age. The 2000-update history is a statistical
+lifetime from the `1/2000` restart probability, not a clamp. A reservoir can
+survive longer. History stores IDs, normalization, proposal counts, center
+hashes and targets; it never stores visibility or accumulated output color.
+An invisible selected light remains in history.
+
+Reprojection checks clip/image bounds, and version/frame stamps identify
+initialized history. Invalid or removed light IDs cannot be dereferenced. These
+are input validity guards, not additional surface/light confidence heuristics.
+If neither adjacent ID matches the saved hash, the original ID is retained.
+No cluster-wide restart is performed when dynamic lights change the list.
+No visibility rays are present in the first two compiled stages.
+
+Controls (defaults):
+
+- `rt_direct_ris 0`: opt in with `1`.
+- `rt_direct_ris_threshold 0.25`: smaller values enlarge the mandatory radius.
+- `rt_direct_ris_roughness 0.35`: minimum selection roughness, not final roughness.
+- `rt_direct_ris_confidence_ratio 0.3`: allowed relative brightness deviation
+  from the previous target; 0.3 means +/-30%, including the boundary.
+- `rt_direct_ris_history 2000`: mean lifetime in reservoir updates. Fractional
+  values are accepted; values below 1 use 1 (restart every update). No hard cap
+  on age or M is applied.
+
+Build with `python waf build`; deploy the renderer and all three `.meat` files
+together because the shared cluster layout changed.
+
 Build from the repository root with `python waf build`.
 
 ## Storage images

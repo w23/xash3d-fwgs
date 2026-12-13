@@ -54,6 +54,7 @@ static struct {
 	struct vk_meatpipe_s *meatpipe;
 	rt_resource_t *meatpipe_out;
 	qboolean projected_sampling, requested_projected_sampling;
+	qboolean requested_direct_ris;
 
 	matrix4x4 prev_proj, prev_view;
 	matrix4x4 prev_inv_proj, prev_inv_view;
@@ -290,6 +291,12 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 	// Keep clamp bounds positive and ordered, including for invalid cvar input.
 	ret.auto_exposure_min = bound(1.f / 16777216.f, rt_auto_exposure_min->value, 16777216.f);
 	ret.auto_exposure_max = bound(ret.auto_exposure_min, rt_auto_exposure_max->value, 16777216.f);
+	ret.direct_ris[0] = RT_LightsNearThreshold();
+	ret.direct_ris[1] = volumeCvar(rt_direct_ris_roughness, 0.35f, 0.05f, 1.f);
+	ret.direct_ris[2] = volumeCvar(rt_direct_ris_confidence_ratio, 0.3f, 0.f, 1000000.f);
+	ret.direct_ris[3] = rt_projected_sampling->value == 1.f ? 1.f : 2.f;
+	const float direct_history = rt_direct_ris_history->value;
+	ret.direct_ris_restart_probability = isfinite(direct_history) ? 1.f / Q_max(direct_history, 1.f) : 1.f / 2000.f;
 
 	if (g_rtx.uniform.current.res[0] != frame_width || g_rtx.uniform.current.res[1] != frame_height)
 		g_rtx.discontinuity = true;
@@ -298,6 +305,7 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 	cvar_t *const temporal_settings[] = {vk_gi_sh_blur, rt_gi_sh_temporal,
 		rt_gi_poisson, rt_denoise_gi_by_sh, rt_separated_reflection, rt_disable_reprojection,
 		rt_disable_gi, rt_spatial_reconstruction, rt_bounces, rt_projected_sampling,
+		rt_direct_ris, rt_direct_ris_threshold, rt_direct_ris_roughness,
 		rt_water_volumetric, rt_fog_volume_test, rt_fog_volume_density, rt_volumetric_divisor,
 		rt_fog_volume_color, rt_fog_volume_radius, rt_fog_volume_anisotropy, rt_fog_volume_fade,
 		rt_volumetric_steps, rt_volumetric_light_samples, rt_volumetric_history,
@@ -429,8 +437,10 @@ static void destroyMeatpipe(void) {
 
 static qboolean reloadMeatpipe(void) {
 	const qboolean projected = CVAR_TO_BOOL(rt_projected_sampling);
+	const qboolean direct_ris = CVAR_TO_BOOL(rt_direct_ris);
 	g_rtx.requested_projected_sampling = projected;
-	struct vk_meatpipe_s *const newpipe = R_VkMeatpipeCreateFromFile(projected ? "rt_projected.meat" : "rt.meat");
+	g_rtx.requested_direct_ris = direct_ris;
+	struct vk_meatpipe_s *const newpipe = R_VkMeatpipeCreateFromFile(direct_ris ? "rt_ris.meat" : projected ? "rt_projected.meat" : "rt.meat");
 	if (!newpipe)
 		return false;
 
@@ -468,7 +478,8 @@ static void reloadOrResizeIfNeeded(const vk_ray_frame_render_args_t* args) {
 		need_resize = true;
 	}
 
-	if (g_rtx.reload_pipeline || g_rtx.requested_projected_sampling != CVAR_TO_BOOL(rt_projected_sampling)) {
+	if (g_rtx.reload_pipeline || g_rtx.requested_projected_sampling != CVAR_TO_BOOL(rt_projected_sampling) ||
+		g_rtx.requested_direct_ris != CVAR_TO_BOOL(rt_direct_ris)) {
 		WARN("Reloading RTX shaders/pipelines");
 		XVK_CHECK(vkDeviceWaitIdle(vk_core.device));
 
