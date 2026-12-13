@@ -1,0 +1,82 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "utils.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 2, rgba32f) uniform readonly image2D geometry_prev_position;
+layout(set = 0, binding = 3, rgba32f) uniform readonly image2D prev_position_t;
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D prev_normals_gs;
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D ris_spatial_diffuse;
+layout(set = 0, binding = 6, rgba16f) uniform readonly image2D ris_spatial_specular;
+layout(set = 0, binding = 7, rgba16f) uniform readonly image2D ris_near_diffuse;
+layout(set = 0, binding = 8, rgba16f) uniform readonly image2D ris_near_specular;
+layout(set = 0, binding = 9, rgba16f) uniform readonly image2D prev_temporal_ris_radiance_diffuse;
+layout(set = 0, binding = 10, rgba16f) uniform readonly image2D prev_temporal_ris_radiance_specular;
+layout(set = 0, binding = 11, rgba32f) uniform readonly image2D prev_temporal_ris_radiance_meta;
+layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_temporal_ris_radiance_diffuse;
+layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_temporal_ris_radiance_specular;
+layout(set = 0, binding = 22, rgba32f) uniform writeonly image2D out_temporal_ris_radiance_meta;
+layout(set = 0, binding = 23, rgba16f) uniform writeonly image2D out_ris_direct_diffuse;
+layout(set = 0, binding = 24, rgba16f) uniform writeonly image2D out_ris_direct_specular;
+#include "projected_direct_common.glsl"
+#include "projected_direct_reprojection.glsl"
+const float PROJECTED_MAX_HISTORY = 64.0;
+#include "direct_temporal_accumulation.glsl"
+
+const float RIS_RADIANCE_VERSION = 1.0;
+bool finiteValue(vec4 v) { return !any(isnan(v)) && !any(isinf(v)); }
+
+float temporalConfidence(float spatial_confidence) {
+    float confidence = clamp(spatial_confidence, 0.0, 1.0);
+    float threshold = ubo.ubo.direct_ris_temporal_reset_threshold;
+    if (threshold >= 1.0) return confidence >= 1.0 ? 1.0 : 0.0;
+    return clamp((confidence - threshold) / (1.0 - threshold), 0.0, 1.0);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (!projectedInside(p, ubo.ubo.res)) return;
+    vec4 current_d = imageLoad(ris_spatial_diffuse, p);
+    vec4 current_s = imageLoad(ris_spatial_specular, p);
+    bool hit = imageLoad(position_t, p).w > 0.0;
+    bool enabled = ubo.ubo.direct_ris_temporal != 0u && ubo.ubo.direct_ris_spatial != 0u
+        && (ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_REPROJECTION) == 0u;
+    vec4 diffuse = vec4(projectedHalfRadiance(current_d.rgb), enabled && hit ? 1.0 : 0.0);
+    vec4 specular = vec4(projectedHalfRadiance(current_s.rgb), enabled && hit ? 1.0 : 0.0);
+    ivec2 taps[4];
+    float weights[4];
+    if (enabled && hit && projectedHistoryFootprint(p, taps, weights)) {
+        vec4 history_d = vec4(0), history_s = vec4(0);
+        vec2 total = vec2(0);
+        float previous_stamp = float(((ubo.ubo.frame_counter - 1u) & 65535u) + 1u);
+        for (int i = 0; i < 4; ++i) {
+            if (!(weights[i] > 0.0)) continue;
+            vec4 meta = imageLoad(prev_temporal_ris_radiance_meta, taps[i]);
+            if (meta.x != previous_stamp || meta.y != RIS_RADIANCE_VERSION) continue;
+            vec4 d = imageLoad(prev_temporal_ris_radiance_diffuse, taps[i]);
+            vec4 s = imageLoad(prev_temporal_ris_radiance_specular, taps[i]);
+            // Validate and renormalize each channel independently.
+            if (d.a >= 1.0 && finiteValue(d)) { history_d += weights[i] * d; total.x += weights[i]; }
+            if (s.a >= 1.0 && finiteValue(s)) { history_s += weights[i] * s; total.y += weights[i]; }
+        }
+        // Below the spatial-confidence threshold, keep current radiance and age=1:
+        // no previous color or accumulated age survives, independently per lobe.
+        if (total.x > 0.0 && finiteValue(current_d))
+            diffuse = accumulateProjectedDirect(diffuse.rgb, history_d / total.x, temporalConfidence(current_d.a));
+        if (total.y > 0.0 && finiteValue(current_s))
+            specular = accumulateProjectedDirect(specular.rgb, history_s / total.y, temporalConfidence(current_s.a));
+    }
+    imageStore(out_temporal_ris_radiance_diffuse, p, diffuse);
+    imageStore(out_temporal_ris_radiance_specular, p, specular);
+    imageStore(out_temporal_ris_radiance_meta, p,
+        vec4(float((ubo.ubo.frame_counter & 65535u) + 1u), RIS_RADIANCE_VERSION, 0, 0));
+    // Mandatory near light, sun and flashlight remain current-frame signals.
+    vec3 near_d = imageLoad(ris_near_diffuse, p).rgb;
+    vec3 near_s = imageLoad(ris_near_specular, p).rgb;
+    imageStore(out_ris_direct_diffuse, p, vec4(projectedHalfRadiance(near_d + diffuse.rgb), 0));
+    imageStore(out_ris_direct_specular, p, vec4(projectedHalfRadiance(near_s + specular.rgb), 0));
+}

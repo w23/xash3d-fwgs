@@ -298,6 +298,9 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 	const float direct_history = rt_direct_ris_history->value;
 	ret.direct_ris_restart_probability = isfinite(direct_history) ? 1.f / Q_max(direct_history, 1.f) : 1.f / 2000.f;
 	ret.direct_ris_spatial = CVAR_TO_BOOL(rt_direct_ris_spatial);
+	ret.direct_ris_temporal = CVAR_TO_BOOL(rt_direct_ris_temporal);
+	ret.direct_ris_temporal_reset_threshold = volumeCvar(rt_direct_ris_temporal_reset_threshold, 0.7f, 0.f, 1.f);
+	ret.direct_ris_candidates = (uint32_t)volumeCvar(rt_direct_ris_candidates, 16.f, 0.f, 65535.f);
 	ret.direct_ris_diffuse_radius = volumeCvar(rt_direct_ris_diffuse_radius, 12.f, 0.f, 1024.f);
 	ret.direct_ris_specular_radius_scale = volumeCvar(rt_direct_ris_specular_radius_scale, 1.f, 0.f, 64.f);
 

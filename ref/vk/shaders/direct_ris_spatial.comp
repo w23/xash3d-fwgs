@@ -13,8 +13,6 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
-layout(set = 0, binding = 1, rgba16f) uniform readonly image2D ris_near_diffuse;
-layout(set = 0, binding = 2, rgba16f) uniform readonly image2D ris_near_specular;
 layout(set = 0, binding = 3, rgba16f) uniform readonly image2D ris_lobe_diffuse;
 layout(set = 0, binding = 4, rgba16f) uniform readonly image2D ris_lobe_specular;
 layout(set = 0, binding = 5, rgba32f) uniform readonly image2D ris_sample_diffuse;
@@ -26,29 +24,18 @@ layout(set = 0, binding = 10, rgba8) uniform readonly image2D base_color_a;
 layout(set = 0, binding = 11, rgba32f) uniform readonly image2D geometry_prev_position;
 layout(set = 0, binding = 12, rgba32f) uniform readonly image2D temporal_direct_ris_diffuse;
 layout(set = 0, binding = 13, rgba32f) uniform readonly image2D temporal_direct_ris_specular;
-layout(set = 0, binding = 14, rgba8) uniform readonly image2D ris_visibility;
-layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_ris_direct_diffuse;
-layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_ris_direct_specular;
+layout(set = 0, binding = 14, rgba8) uniform readonly image2D temporal_direct_ris_visibility;
+layout(set = 0, binding = 15, rgba8) uniform readonly image2D ris_confidence;
+layout(set = 0, binding = 16, rgba32f) uniform readonly image2D ris_luma_stats;
+layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_ris_spatial_diffuse;
+layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_ris_spatial_specular;
 
 bool inside(ivec2 p) {
     return all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ubo.ubo.res));
 }
 
-struct Surface {
-    vec3 P, G, N, V;
-    vec2 rm;
-};
-
-Surface surfaceAt(ivec2 p) {
-    vec3 P = imageLoad(position_t, p).xyz;
-    vec4 n = imageLoad(normals_gs, p);
-    vec3 G = normalDecode(n.xy), N = normalDecode(n.zw);
-    vec3 V = primaryView(imageLoad(geometry_prev_position, p).w, normalize(ubo.ubo.inv_view[3].xyz - P));
-    if (dot(G, V) < 0.0) { G = -G; N = -N; }
-    return Surface(P + G * 0.001, G, N, V, imageLoad(material_rmxx, p).rg);
-}
-
-float viewDepth(vec3 P) { return abs((ubo.ubo.view * vec4(P, 1)).z); }
+#include "direct_ris_material.glsl"
+#include "direct_variance_weight.glsl"
 
 vec4 lobeAt(ivec2 p, bool specular) {
     return specular ? imageLoad(ris_lobe_specular, p) : imageLoad(ris_lobe_diffuse, p);
@@ -64,8 +51,13 @@ uint lightAt(ivec2 p, bool specular) {
 }
 
 float visibilityAt(ivec2 p, bool specular) {
-    vec2 visibility = imageLoad(ris_visibility, p).xy;
+    vec2 visibility = imageLoad(temporal_direct_ris_visibility, p).xy;
     return specular ? visibility.y : visibility.x;
+}
+
+float confidenceAt(ivec2 p, bool specular) {
+    vec2 confidence = imageLoad(ris_confidence, p).xy;
+    return specular ? confidence.y : confidence.x;
 }
 
 // Diffuse uses the existing GI reconstruction's geometric surface test.
@@ -91,38 +83,26 @@ float surfaceWeight(ivec2 p, Surface c, Surface s, bool specular) {
     return weight;
 }
 
-vec3 materialResponse(Surface c, vec3 L, vec3 f0, bool specular) {
-    // At L=-V the half-vector is undefined. Use the same hdotv=0 limit
-    // as the diffuse factor below, keeping zero LTC lobes finite as well.
-    if (specular) return dot(L + c.V, L + c.V) > 1e-10
-        ? spotFresnel(c.V, L, f0) : vec3(1.0);
-    // Same diffuse Fresnel/transmission factor as ltcDiffuseAmplitude.
-    // Base color remains applied once by the existing compositor.
-    vec3 h = L + c.V;
-    float hdotv = dot(h, h) > 1e-10 ? abs(dot(normalize(h), c.V)) : 0.0;
-    return vec3((1.0 - c.rm.y) * 0.96 *
-        (1.0 - pow(clamp(1.0 - hdotv, 0.0, 1.0), 5.0)));
-}
-
-vec3 reconstruct(ivec2 p, Surface c, vec3 f0, bool specular) {
+vec4 reconstruct(ivec2 p, Surface c, vec3 f0, bool specular) {
     vec4 center = lobeAt(p, specular), center_ray = rayAt(p, specular);
     vec3 center_color = center.rgb;
     if (center_ray.w > 0.0)
         center_color *= materialResponse(c, center_ray.xyz, f0, specular);
     else center_color = vec3(0);
+    float confidence_sum = confidenceAt(p, specular);
     float center_visibility = visibilityAt(p, specular);
     uint center_light = lightAt(p, specular);
     float alpha = c.rm.x * c.rm.x;
     float radius = ubo.ubo.direct_ris_diffuse_radius;
     if (specular) {
-        if (c.rm.x < 0.004) return center_color * center_visibility;
+        if (c.rm.x < 0.004) return vec4(center_color * center_visibility, confidence_sum);
         float pixels_per_world = abs(ubo.ubo.proj[1][1]) * float(ubo.ubo.res.y)
             / (2.0 * max(viewDepth(c.P), 1e-5));
         float min_radius = RECON_MIN_RADIUS * smoothstep(0.004, 0.15, c.rm.x);
         radius = clamp(2.0 * alpha * center_ray.w * pixels_per_world,
             min_radius, RECON_MAX_RADIUS) * ubo.ubo.direct_ris_specular_radius_scale;
     }
-    if (radius < 1.0) return center_color * center_visibility;
+    if (radius < 1.0) return vec4(center_color * center_visibility, confidence_sum);
     float angle = 2.0 * kPi * uintToFloat01(xxhash32(uvec4(uvec2(p), ubo.ubo.random_seed, 0x706f6973u)));
     float cs = cos(angle), sn = sin(angle);
     mat2 rotation = mat2(cs, sn, -sn, cs);
@@ -147,10 +127,14 @@ vec3 reconstruct(ivec2 p, Surface c, vec3 f0, bool specular) {
         if (source.a <= 0.0) continue;
         Surface s = surfaceAt(q);
         float weight = surfaceWeight(p, c, s, specular);
+        vec4 center_stats = imageLoad(ris_luma_stats, p);
+        vec4 source_stats = imageLoad(ris_luma_stats, q);
+        vec2 variance_weight = directVarianceWeight(center_stats, source_stats);
+        weight *= specular ? variance_weight.y : variance_weight.x;
         if (weight <= 0.0) continue;
         // Empty proposals remain in normalization. Blocked rays retain their
         // unoccluded lobe and endpoint; their visibility is stored separately.
-        if (ray.w <= 0.0) { weight_sum += weight; continue; }
+        if (ray.w <= 0.0) { weight_sum += weight; confidence_sum += weight * confidenceAt(q, specular); continue; }
         bool same_light = center_light != 0u && lightAt(q, specular) == center_light;
         float visibility = visibilityAt(q, specular);
         if (same_light) {
@@ -168,9 +152,9 @@ vec3 reconstruct(ivec2 p, Surface c, vec3 f0, bool specular) {
         }
         vec3 to_sample = s.P + ray.xyz * ray.w - c.P;
         float distance = length(to_sample);
-        if (distance <= 1e-6) { weight_sum += weight; continue; }
+        if (distance <= 1e-6) { weight_sum += weight; confidence_sum += weight * confidenceAt(q, specular); continue; }
         vec3 L = to_sample / distance;
-        if (dot(c.G, L) <= 0.0 || dot(c.N, L) <= 0.0) { weight_sum += weight; continue; }
+        if (dot(c.G, L) <= 0.0 || dot(c.N, L) <= 0.0) { weight_sum += weight; confidence_sum += weight * confidenceAt(q, specular); continue; }
         float source_response, center_response;
         if (specular) {
             float source_alpha = max(s.rm.x * s.rm.x, sqrt(1e-5));
@@ -193,6 +177,8 @@ vec3 reconstruct(ivec2 p, Surface c, vec3 f0, bool specular) {
         }
         else sum += contribution * visibility;
         weight_sum += w;
+        // Use the radiance transfer weights, including zero/occluded samples.
+        confidence_sum += w * confidenceAt(q, specular);
     }
     // Without three rays, retain ordinary per-sample visibility blending.
     vec3 own_light = same_light_visible_sum;
@@ -202,23 +188,22 @@ vec3 reconstruct(ivec2 p, Surface c, vec3 f0, bool specular) {
             break;
         }
     }
-    return (sum + own_light) / max(weight_sum, 1e-6);
+    return vec4(sum + own_light, confidence_sum) / max(weight_sum, 1e-6);
 }
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (!inside(p)) return;
-    vec3 diffuse = imageLoad(ris_near_diffuse, p).rgb;
-    vec3 specular = imageLoad(ris_near_specular, p).rgb;
+    vec4 diffuse = vec4(0), specular = vec4(0);
     if (ubo.ubo.direct_ris_spatial == 0u) {
-        diffuse += imageLoad(ris_lobe_diffuse, p).rgb;
-        specular += imageLoad(ris_lobe_specular, p).rgb;
+        diffuse.rgb = imageLoad(ris_lobe_diffuse, p).rgb;
+        specular.rgb = imageLoad(ris_lobe_specular, p).rgb;
     } else if (imageLoad(position_t, p).w > 0.0) {
         Surface c = surfaceAt(p);
         vec3 f0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), c.rm.y);
-        diffuse += reconstruct(p, c, f0, false);
-        specular += reconstruct(p, c, f0, true);
+        diffuse = reconstruct(p, c, f0, false);
+        specular = reconstruct(p, c, f0, true);
     }
-    imageStore(out_ris_direct_diffuse, p, vec4(clamp(diffuse, vec3(0), vec3(65504)), 0));
-    imageStore(out_ris_direct_specular, p, vec4(clamp(specular, vec3(0), vec3(65504)), 0));
+    imageStore(out_ris_spatial_diffuse, p, vec4(clamp(diffuse.rgb, vec3(0), vec3(65504)), clamp(diffuse.a, 0.0, 1.0)));
+    imageStore(out_ris_spatial_specular, p, vec4(clamp(specular.rgb, vec3(0), vec3(65504)), clamp(specular.a, 0.0, 1.0)));
 }

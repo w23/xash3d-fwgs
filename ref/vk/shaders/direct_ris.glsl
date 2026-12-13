@@ -20,6 +20,8 @@ layout(set = 0, binding = 14, rgba32f) uniform readonly image2D geometry_prev_po
 #if defined(RIS_REPROJECT)
 layout(set = 0, binding = 48, rgba32f) uniform readonly image2D prev_temporal_direct_ris_uv;
 layout(set = 0, binding = 49, rgba32f) uniform writeonly image2D out_ris_reproject_uv;
+layout(set = 0, binding = 50, rgba8) uniform readonly image2D prev_temporal_direct_ris_visibility;
+layout(set = 0, binding = 51, rgba32f) uniform writeonly image2D out_ris_reproject_auxiliary;
 layout(set = 0, binding = 43, rgba32f) uniform readonly image2D lc_path_reproject_shuffled;
 layout(set = 0, binding = 37, rgba32f) uniform readonly image2D prev_temporal_direct_ris_diffuse;
 layout(set = 0, binding = 38, rgba32f) uniform readonly image2D prev_temporal_direct_ris_specular;
@@ -30,6 +32,8 @@ layout(set = 0, binding = 42, rgba32f) uniform writeonly image2D out_ris_reproje
 #elif defined(RIS_CANDIDATES_PASS)
 layout(set = 0, binding = 48, rgba32f) uniform readonly image2D ris_reproject_uv;
 layout(set = 0, binding = 49, rgba32f) uniform writeonly image2D out_temporal_direct_ris_uv;
+layout(set = 0, binding = 50, rgba32f) uniform readonly image2D ris_reproject_auxiliary;
+layout(set = 0, binding = 51, rgba32f) uniform writeonly image2D out_ris_candidate_auxiliary;
 layout(set = 0, binding = 37, rgba32f) uniform readonly image2D ris_reproject_diffuse;
 layout(set = 0, binding = 38, rgba32f) uniform readonly image2D ris_reproject_specular;
 layout(set = 0, binding = 39, rgba32f) uniform readonly image2D ris_reproject_meta;
@@ -38,7 +42,9 @@ layout(set = 0, binding = 41, rgba32f) uniform writeonly image2D out_temporal_di
 layout(set = 0, binding = 42, rgba32f) uniform writeonly image2D out_temporal_direct_ris_meta;
 #else
 layout(set = 0, binding = 48, rgba32f) uniform readonly image2D temporal_direct_ris_uv;
-layout(set = 0, binding = 49, rgba8) uniform writeonly image2D out_ris_visibility;
+layout(set = 0, binding = 49, rgba8) uniform writeonly image2D out_temporal_direct_ris_visibility;
+layout(set = 0, binding = 50, rgba32f) uniform readonly image2D ris_candidate_auxiliary;
+layout(set = 0, binding = 51, rgba8) uniform writeonly image2D out_ris_confidence;
 layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_ris_near_diffuse;
 layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_ris_near_specular;
 layout(set = 0, binding = 37, rgba32f) uniform readonly image2D temporal_direct_ris_diffuse;
@@ -72,8 +78,7 @@ layout(set = 0, binding = 33, std430) readonly buffer Vertices { Vertex a[]; } v
 // Visibility is tested only during final shading, never during candidate selection.
 // IDs 1..256 are point/spot lights; IDs 257..512 are polygon lights.
 const uint RIS_POLYGON = 257u;
-const float RIS_VERSION = 7.0;
-const uint RIS_CANDIDATES = 16u;
+const float RIS_VERSION = 8.0;
 
 struct DirectReservoir {
     uint id;
@@ -81,6 +86,8 @@ struct DirectReservoir {
     float target;
     float count;
     vec2 uv;
+    float confidence;
+    float previous_visibility;
 };
 
 float nearMask(vec3 delta, float area) {
@@ -222,7 +229,10 @@ void replay(inout DirectReservoir r, vec4 old, vec2 old_uv, float old_target, bo
     // Keep the full M otherwise; do not continuously damp historical counts.
     if (abs(t - old_target) > ubo.ubo.direct_ris.z * old_target) return;
     float count = old.z;
-    if (offer(r, id, t, t * old.y * count)) r.uv = old_uv;
+    if (offer(r, id, t, t * old.y * count)) {
+        r.uv = old_uv;
+        r.confidence = 1.0;
+    }
     r.count = count;
 }
 
@@ -236,6 +246,11 @@ void replayDonor(inout DirectReservoir r, ivec2 source, bool specular,
         : imageLoad(prev_temporal_direct_ris_diffuse, source);
     vec4 uv = imageLoad(prev_temporal_direct_ris_uv, source);
     replay(r, history, specular ? uv.zw : uv.xy, specular ? meta.y : meta.x, specular, P, N, V, material);
+    // Visibility follows the reservoir's own shuffled donor, not the radiance
+    // reprojection footprint. Do not inherit the donor's previous confidence.
+    vec4 visibility = imageLoad(prev_temporal_direct_ris_visibility, source);
+    r.previous_visibility = specular ? visibility.y : visibility.x;
+    r.confidence *= specular ? visibility.w : visibility.z;
 }
 #endif
 
@@ -320,7 +335,7 @@ void shadeNear(uint id, vec3 P, vec3 N, vec3 V, MaterialProperties material,
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ubo.ubo.res))) return;
-    DirectReservoir rd = DirectReservoir(0u, 0.0, 0.0, 0.0, vec2(0)), rs = rd;
+    DirectReservoir rd = DirectReservoir(0u, 0.0, 0.0, 0.0, vec2(0), 0.0, 0.0), rs = rd;
     vec4 metadata = vec4(0);
     vec3 diffuse = vec3(0), specular = vec3(0);
 #if defined(RIS_SHADE)
@@ -358,8 +373,9 @@ void main() {
         vec4 dr = imageLoad(ris_reproject_diffuse, pixel), sr = imageLoad(ris_reproject_specular, pixel);
         vec4 meta = imageLoad(ris_reproject_meta, pixel);
         vec4 uv = imageLoad(ris_reproject_uv, pixel);
-        rd = DirectReservoir(uint(dr.x), dr.y, meta.x, dr.z, uv.xy);
-        rs = DirectReservoir(uint(sr.x), sr.y, meta.y, sr.z, uv.zw);
+        vec4 auxiliary = imageLoad(ris_reproject_auxiliary, pixel);
+        rd = DirectReservoir(uint(dr.x), dr.y, meta.x, dr.z, uv.xy, auxiliary.x, auxiliary.z);
+        rs = DirectReservoir(uint(sr.x), sr.y, meta.y, sr.z, uv.zw, auxiliary.y, auxiliary.w);
         uint cluster;
         uint points = 0u, polygons = 0u;
         if (clusterAt(P, cluster)) {
@@ -367,7 +383,7 @@ void main() {
             polygons = uint(light_grid.clusters_[cluster].num_polygons);
         }
         uint total = points + polygons;
-        for (uint k = 0u; k < RIS_CANDIDATES && total > 0u; ++k) {
+        for (uint k = 0u; k < ubo.ubo.direct_ris_candidates && total > 0u; ++k) {
             // Every proposal contributes to M, even when its target is zero.
             rd.count += 1.0;
             rs.count += 1.0;
@@ -384,8 +400,8 @@ void main() {
             bool accept_specular = offer(rs, id, target.y, target.y * float(total));
             if (accept_diffuse || accept_specular) {
                 vec2 uv = freshSurfaceUV(id, P, xi);
-                if (accept_diffuse) rd.uv = uv;
-                if (accept_specular) rs.uv = uv;
+                if (accept_diffuse) { rd.uv = uv; rd.confidence = 0.0; }
+                if (accept_specular) { rs.uv = uv; rs.confidence = 0.0; }
             }
         }
 #else
@@ -443,12 +459,14 @@ void main() {
     imageStore(out_ris_reproject_specular, pixel, encodeRaw(rs));
     imageStore(out_ris_reproject_meta, pixel, metadata);
     imageStore(out_ris_reproject_uv, pixel, vec4(rd.uv, rs.uv));
+    imageStore(out_ris_reproject_auxiliary, pixel, vec4(rd.confidence, rs.confidence, rd.previous_visibility, rs.previous_visibility));
 #elif defined(RIS_CANDIDATES_PASS)
     // W=sum/(M*target). History stores the unshadowed selected light and W.
     imageStore(out_temporal_direct_ris_diffuse, pixel, encodeReservoir(rd));
     imageStore(out_temporal_direct_ris_specular, pixel, encodeReservoir(rs));
     imageStore(out_temporal_direct_ris_meta, pixel, metadata);
     imageStore(out_temporal_direct_ris_uv, pixel, vec4(rd.uv, rs.uv));
+    imageStore(out_ris_candidate_auxiliary, pixel, vec4(rd.confidence, rs.confidence, rd.previous_visibility, rs.previous_visibility));
 #else
     // Preserve the original raw RIS composition before half-float storage.
     // The disabled reconstruction path must not introduce an extra rounding
@@ -462,7 +480,11 @@ void main() {
     imageStore(out_ris_near_specular, pixel, vec4(clamp(specular, vec3(0), vec3(65504)), 0));
     imageStore(out_ris_lobe_diffuse, pixel, vec4(clamp(lobe_diffuse.rgb, vec3(0), vec3(65504)), lobe_diffuse.a));
     imageStore(out_ris_lobe_specular, pixel, vec4(clamp(lobe_specular.rgb, vec3(0), vec3(65504)), lobe_specular.a));
-    imageStore(out_ris_visibility, pixel, vec4(visibility, 0, 0));
+    vec2 valid_visibility = vec2(float(sample_diffuse.w > 0.0), float(sample_specular.w > 0.0));
+    vec4 auxiliary = imageLoad(ris_candidate_auxiliary, pixel);
+    vec2 confidence = auxiliary.xy * vec2(equal(visibility, auxiliary.zw)) * valid_visibility;
+    imageStore(out_temporal_direct_ris_visibility, pixel, vec4(visibility, valid_visibility));
+    imageStore(out_ris_confidence, pixel, vec4(confidence, 0, 0));
     imageStore(out_ris_sample_diffuse, pixel, sample_diffuse);
     imageStore(out_ris_sample_specular, pixel, sample_specular);
 #endif

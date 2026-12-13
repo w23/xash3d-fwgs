@@ -60,6 +60,9 @@ void VK_LoadCvarsAfterInit( void );
 	X(rt_direct_ris_confidence_ratio) \
 	X(rt_direct_ris_history) \
 	X(rt_direct_ris_spatial) \
+	X(rt_direct_ris_temporal) \
+	X(rt_direct_ris_temporal_reset_threshold) \
+	X(rt_direct_ris_candidates) \
 	X(rt_direct_ris_diffuse_radius) \
 	X(rt_direct_ris_specular_radius_scale) \
 

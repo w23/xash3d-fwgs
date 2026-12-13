@@ -113,9 +113,10 @@ auto exposure. Projected direct history uses linear radiance before exposure.
 
 ## Experimental near light + temporal ReSTIR
 
-`rt_direct_ris 1` selects a separate graph (`rt_ris.meat`). Its direct-light
-result uses the experimental LTC lobe spatial reconstruction described below.
-There is no Heitz, SH or additional temporal accumulation of direct radiance. Reprojection reuses the existing GI/reflection
+`rt_direct_ris 1` (default) selects a separate graph (`rt_ris.meat`). Its residual
+direct light uses LTC lobe spatial reconstruction and confidence-driven temporal
+radiance accumulation. There is no Heitz or SH direct-light denoising.
+Reservoir reprojection reuses the existing GI/reflection
 donor maps, including their swaps and duplicate-donor removal. `rt_direct_ris 0` restores the
 original graph. Indirect lighting and volumetrics keep their existing paths.
 
@@ -150,7 +151,7 @@ emitter's angular footprint, and clamp selection roughness from below. A small
 positive specular floor retains support when a light's center misses a narrow
 highlight. Final lighting retains the material's original roughness.
 
-The graph executes four separate compute passes, in order:
+The graph executes six separate compute passes, in order:
 
 1. `direct_ris_reproject`: read diffuse/specular donors from the shared
    `lc_path_reproject_shuffled` map, then repair the saved light ID
@@ -163,7 +164,7 @@ The graph executes four separate compute passes, in order:
    independently restarts with probability `1 / rt_direct_ris_history` per update
    (default `1/2000`). Changing this cvar changes the probability without forcing
    a history reset.
-2. `direct_ris_candidates`: stream 16 stochastic light proposals into each
+2. `direct_ris_candidates`: stream `rt_direct_ris_candidates` stochastic light proposals (default 16) into each
    reprojected reservoir, using mass `target / proposal_pdf`. Every proposal,
    including a zero-weight one, increments M. Normalize with `W=sum/(M*target)`.
 3. `direct_ris_shade`: evaluate mandatory lighting and shade the two selected
@@ -171,15 +172,23 @@ The graph executes four separate compute passes, in order:
    Mandatory lighting is stored separately. Residual outputs contain the weighted
    unoccluded LTC lobe, the actual visibility-ray direction/distance and separate
    binary visibility, including blocked rays.
-4. `direct_ris_spatial`: reconstruct diffuse/specular lobes using the existing
-   eight-tap rotated reflection Poisson pattern, then add mandatory lighting.
+4. `direct_ris_statistics`: compute current 3x3 luminance means and variances
+   for diffuse/specular residual light, excluding mandatory lighting.
+5. `direct_ris_spatial`: reconstruct diffuse/specular lobes and confidence with
+   the same weights and normalization using the eight-tap rotated Poisson pattern.
+6. `direct_ris_temporal`: bilinearly reproject radiance history using the projected
+   direct-light 2x2 geometry-validated footprint and renormalize valid taps.
+   Use projected's adaptive history rule (up to 64 frames), independently per
+   channel. Add current mandatory lighting only after temporal accumulation.
 
 Historical mass is `target_current * W_previous * M_previous`. There is **no
 hard cap** on M or reservoir age. The 2000-update history is a statistical
 lifetime from the `1/2000` restart probability, not a clamp. A reservoir can
 survive longer. History stores IDs, normalization, proposal counts, center
-hashes and targets; it never stores visibility or accumulated output color.
-An invisible selected light remains in history.
+hashes, targets and the persistent vec2 source sample. A separate history image
+stores each lobe's binary visibility and ray validity. Accumulated output color
+is kept only in the separate radiance history. An invisible selected light
+remains in the reservoir.
 
 The shared `lc_path_reproject` and `lc_path_shuffle` passes execute before
 ReSTIR reprojection. Specular reads the full-resolution reflection donors in ZW.
@@ -208,7 +217,7 @@ F0=1, original material roughness, unchanged LTC transform/integral. Thus no
 source-material tint or angular Fresnel is baked into the lobe. Diffuse stores
 its existing geometric LTC integral without ltcDiffuseAmplitude. Both signals
 include the complementary near mask and reservoir W. Binary diffuse/specular
-visibility is stored separately in `ris_visibility`, including occluded rays.
+visibility is stored separately in `temporal_direct_ris_visibility`, including occluded rays.
 
 Reconstruction transfers the sampled endpoint to the receiving pixel. Specular
 uses reflection's roughness/distance screen radius, angular Phong spot footprint,
@@ -232,7 +241,38 @@ test. Specular uses reflection's depth, shading-normal, roughness and mutual-hor
 weights. Reflection hit-bounds/dedup heuristics are not used: direct lobes can
 come from different emitters. Accepted zero-valued shadow samples and empty
 proposals remain in normalization. No extra visibility rays, SH conversion,
-firefly rejection or direct-radiance temporal filter are added by this experiment.
+or firefly rejection are added by this experiment.
+
+Confidence starts at 1 only when a valid old selected sample survives reprojection.
+A fresh winning proposal resets it to 0 even if the light ID is unchanged.
+An invalid/rejected/restarted reservoir also starts at 0. Shading compares its
+binary visibility with the previous visibility at that reservoir's own shuffled
+donor. Changed visibility or missing valid visibility resets confidence to 0.
+Prior confidence is not recursively inherited; stable samples can recover next frame.
+
+Spatial uses exactly the projected a-trous luminance/variance weight expression:
+`sigma = 3*sqrt(var_center + var_neighbor) + 0.02*max(mean_center, mean_neighbor) + 1e-4`,
+`w_luma = exp(-abs(mean_center - mean_neighbor)/sigma)`.
+This multiplies the existing spatial surface/lobe weights equally for radiance
+and confidence. Unlike projected's block gradient chain, RIS measures full-resolution
+geometry-weighted 3x3 raw residual statistics and uses this factor in its existing
+Poisson gather. No relighting pass, separate variance reset rule, temporal moments,
+history color clamp or new temporal brightness threshold is added.
+
+Temporal confidence remaps the reconstructed spatial confidence independently per
+channel: `clamp((spatial_confidence-threshold)/(1-threshold),0,1)`, using
+`rt_direct_ris_temporal_reset_threshold` (default 0.7). At or below the threshold,
+previous radiance contributes zero and effective history restarts at one frame.
+Threshold 0 restores the previous confidence response; threshold 1 trusts only
+spatial confidence exactly equal to 1. The exact projected accumulation formula is shared in
+`direct_temporal_accumulation.glsl`: `age=min(previous_age,63)`,
+`weight=confidence*age/(1+age)`, `new_age=1/(1-weight)`.
+Confidence 0 therefore discards history immediately; partial spatial confidence
+shortens effective history. This 64-frame radiance limit does not affect reservoir M
+or its statistical 2000-update lifetime. Histories have frame/version stamps;
+invalid taps are rejected and remaining bilinear weights renormalized.
+`rt_direct_ris_temporal 0` or `rt_disable_reprojection 1` bypasses radiance history
+while preserving reservoir reuse. Disabling spatial also bypasses radiance history.
 
 `rt_direct_ris_spatial 0` restores the original material-shaded LTC RIS path;
 near and residual are combined before half-float storage, as before. This bypass
@@ -241,7 +281,12 @@ variants keep their original shading and denoising.
 
 Controls (defaults):
 
-- `rt_direct_ris 0`: opt in with `1`.
+- `rt_direct_ris 1`: enabled by default; 0 restores the non-RIS graph.
+- `rt_direct_ris_candidates 16`: fresh proposals per update (integer 0..65535);
+  0 retains history reuse without new light proposals.
+- `rt_direct_ris_temporal 1`: temporal residual radiance accumulation; 0 uses spatial only.
+- `rt_direct_ris_temporal_reset_threshold 0.7`: map spatial confidence [threshold,1]
+  to temporal confidence [0,1]; range 0..1.
 - `rt_direct_ris_spatial 1`: enable the experimental lobe gather; 0 bypasses it.
 - `rt_direct_ris_diffuse_radius 12`: diffuse Poisson radius in pixels; 0 uses center.
 - `rt_direct_ris_specular_radius_scale 1`: multiplier on reflection's computed

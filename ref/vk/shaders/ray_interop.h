@@ -293,6 +293,10 @@ struct UniformBuffer {
 	uint direct_ris_spatial;
 	float direct_ris_diffuse_radius;
 	float direct_ris_specular_radius_scale;
+	uint direct_ris_temporal;
+	uint direct_ris_candidates;
+	float direct_ris_temporal_reset_threshold;
+	PAD(1)
 
 };
 

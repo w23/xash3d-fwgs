@@ -219,9 +219,17 @@
 		"bypass": ["heitz", "projected"],
 		"comp": "direct_ris_shade"
 	},
+	"direct_ris_statistics": {
+		"bypass": ["heitz", "projected"],
+		"comp": "direct_ris_statistics"
+	},
 	"direct_ris_spatial": {
 		"bypass": ["heitz", "projected"],
 		"comp": "direct_ris_spatial"
+	},
+	"direct_ris_temporal": {
+		"bypass": ["heitz", "projected"],
+		"comp": "direct_ris_temporal"
 	},
 	"mix_direct": {
 		"comp": "mix_direct"
