@@ -146,6 +146,7 @@ def build(bld):
 	bld(
 		source = glsl_source,
 		features = 'glsl',
+		glslcflags = '-O',
 		# includes = 'shaders/', # write your includes here
 		# defines = 'TEST', # write your C preprocessor defines here
 		install_path = bld.env.LIBDIR + '/valve' # FIXME TEMPORARY!!!!
@@ -154,7 +155,7 @@ def build(bld):
 	bld(
 		source = rtx_glsl_source,
 		features = 'glsl',
-		glslcflags = '--target-env=vulkan1.2'
+		glslcflags = '--target-env=vulkan1.2 -O'
 	)
 
 	bld(
