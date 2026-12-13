@@ -1,6 +1,6 @@
 #version 460
 #define FAST_KIND 1
 #define FAST_PACK_IN ris_specular_fast_packed
-#define FAST_COLOR_IN ris_specular_fast_color
+#define FAST_COLOR_IN ris_specular_fast_filtered
 #define FAST_RESULT out_ris_spatial_specular
 #include "spatial_fast_gather.glsl"

@@ -22,6 +22,15 @@ layout(set=0,binding=5,rgba32f) uniform readonly image2D ris_luma_stats;
 #if FAST_KIND == 2
 layout(set=0,binding=6,rgba16f) uniform readonly image2D firefly_filtered_specular;
 #endif
+#if FAST_KIND == 1
+layout(set=0,binding=6,rgba16f) uniform readonly image2D ris_lobe_specular;
+layout(set=0,binding=7,rgba32f) uniform readonly image2D ris_sample_specular;
+layout(set=0,binding=8,rgba8) uniform readonly image2D temporal_direct_ris_visibility;
+layout(set=0,binding=9,rgba32f) uniform readonly image2D position_t;
+layout(set=0,binding=10,rgba16f) uniform readonly image2D normals_gs;
+layout(set=0,binding=11,rgba32f) uniform readonly image2D geometry_prev_position;
+#include "primary_view.glsl"
+#endif
 layout(set=0,binding=20,rgba16f) uniform writeonly image2D FAST_RESULT;
 vec3 fastMaterial(vec3 N,vec3 R,vec3 L,vec3 f0,float metal) {
     vec3 V=reflect(-R,N); vec3 h=L+V;
@@ -45,6 +54,35 @@ void main() {
     }
 #endif
     uvec4 c=imageLoad(FAST_PACK_IN,p); float depth=fastDepth(c);
+#if FAST_KIND == 2
+    // Narrow mirror lobes can collapse after oct8/log8 quantization. Preserve
+    // the original center result, including when its source response is zero.
+    float original_roughness=imageLoad(material_rmxx,p).r;
+    if(original_roughness < 0.004 || !fastValid(c) || ((c.y >> 23) & 255u) == 0u) {
+        vec3 original=imageLoad(firefly_filtered_specular,p).rgb;
+        imageStore(FAST_RESULT,p,vec4(original,encodeReflectionLength(uintBitsToFloat(c.w))));
+        return;
+    }
+#endif
+#if FAST_KIND == 1
+    if(imageLoad(material_rmxx,p).r < 0.004 || !fastValid(c) || ((c.y >> 23) & 255u) == 0u) {
+        vec4 ray=imageLoad(ris_sample_specular,p);
+        vec3 result=vec3(0);
+        if(ray.w>0.0) {
+            vec3 position=imageLoad(position_t,p).xyz;
+            vec3 normal=normalDecode(imageLoad(normals_gs,p).zw);
+            float view_code=imageLoad(geometry_prev_position,p).w;
+            vec3 view=primaryView(view_code,normalize(ubo.ubo.inv_view[3].xyz-position));
+            if(dot(normal,view)<0.0) normal=-normal;
+            vec2 material=imageLoad(material_rmxx,p).rg;
+            vec3 F0=mix(vec3(0.04),SRGBtoLINEAR(imageLoad(base_color_a,p).rgb),material.y);
+            vec3 fresnel=dot(ray.xyz+view,ray.xyz+view)>1e-10 ? spotFresnel(view,ray.xyz,F0) : vec3(1);
+            result=imageLoad(ris_lobe_specular,p).rgb * imageLoad(temporal_direct_ris_visibility,p).y * fresnel;
+        }
+        imageStore(FAST_RESULT,p,vec4(clamp(result,vec3(0),vec3(65504)),fastConfidence(c)));
+        return;
+    }
+#endif
     vec3 N=fastUnoct(c.x>>16),R=fastUnoct(c.z); float alpha=fastRough(c)*fastRough(c);
     vec2 rm=imageLoad(material_rmxx,p).rg;
     vec3 f0=mix(vec3(0.04),SRGBtoLINEAR(imageLoad(base_color_a,p).rgb),rm.y);

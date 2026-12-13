@@ -1,6 +1,6 @@
 #version 460
 #define FAST_KIND 0
 #define FAST_PACK_IN ris_diffuse_fast_packed
-#define FAST_COLOR_IN ris_diffuse_fast_color
+#define FAST_COLOR_IN ris_diffuse_fast_filtered
 #define FAST_RESULT out_ris_spatial_diffuse
 #include "spatial_fast_gather.glsl"

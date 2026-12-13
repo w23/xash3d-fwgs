@@ -1,6 +1,6 @@
 #version 460
 #define FAST_KIND 2
 #define FAST_PACK_IN reflection_fast_packed
-#define FAST_COLOR_IN reflection_fast_color
+#define FAST_COLOR_IN reflection_fast_filtered
 #define FAST_RESULT out_reflection_reused_specular
 #include "spatial_fast_gather.glsl"
