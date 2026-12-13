@@ -1319,11 +1319,13 @@ static void uploadGridRange( int begin, int end ) {
 	ASSERT(locked.ptr);
 
 	struct LightCluster *const grid = locked.ptr;
-	memset(grid, 0, size);
 
 	for (int i = 0; i < count; ++i) {
 		const vk_lights_cell_t *const src = g_lights_.cells + i + begin;
-		struct LightCluster *const dst = grid + i;
+		// Staging memory is not guaranteed to be CPU-cached. Build and partition
+		// in ordinary RAM; never read back the mapped upload destination.
+		struct LightCluster prepared = {0};
+		struct LightCluster *const dst = &prepared;
 
 		dst->num_point_lights = src->num_point_lights;
 		dst->num_polygons = src->num_polygons;
@@ -1350,6 +1352,7 @@ static void uploadGridRange( int begin, int end ) {
 				dst->polygons[dst->num_near_polygons++] = index;
 			}
 		}
+		memcpy(grid + i, &prepared, sizeof(prepared));
 	}
 
 	R_VkBufferUnlock( locked );
@@ -1437,7 +1440,10 @@ static void VK_LightsUpload( struct vk_combuf_s *combuf ) {
 
 	ASSERT(locked.ptr);
 
-	struct LightsMetadata *metadata = locked.ptr;
+	// This producer already uses the shared g_lights_ state serially. Keep its
+	// upload scratch in ordinary RAM without putting a large object on the stack.
+	static struct LightsMetadata prepared;
+	struct LightsMetadata *const metadata = &prepared;
 	memset(metadata, 0, sizeof(*metadata));
 
 	VectorCopy(g_lights_.grid.min_cell, metadata->grid_min_cell);
@@ -1446,6 +1452,7 @@ static void VK_LightsUpload( struct vk_combuf_s *combuf ) {
 	uploadPolygonLights( metadata );
 	uploadPointLights( metadata );
 
+	memcpy(locked.ptr, metadata, sizeof(*metadata));
 	R_VkBufferUnlock( locked );
 
 	const float threshold = RT_LightsNearThreshold();
