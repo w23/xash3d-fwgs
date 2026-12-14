@@ -259,6 +259,14 @@
 		"bypass": ["heitz", "projected"],
 		"comp": "direct_ris_temporal"
 	},
+	"ris_diffuse_fast_bilateral": {
+		"bypass": ["heitz", "projected"],
+		"comp": "ris_diffuse_fast_bilateral"
+	},
+	"ris_specular_fast_bilateral": {
+		"bypass": ["heitz", "projected"],
+		"comp": "ris_specular_fast_bilateral"
+	},
 	"mix_direct": {
 		"comp": "mix_direct"
 	},
@@ -306,6 +314,9 @@
 	},
 	"reflection_temporal": {
 		"comp": "reflection_temporal"
+	},
+	"reflection_fast_bilateral": {
+		"comp": "reflection_fast_bilateral"
 	},
 	"mix_reflection": {
 		"comp": "mix_reflection"

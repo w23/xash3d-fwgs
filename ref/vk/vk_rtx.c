@@ -298,6 +298,7 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 	const float direct_history = rt_direct_ris_history->value;
 	ret.direct_ris_restart_probability = isfinite(direct_history) ? 1.f / Q_max(direct_history, 1.f) : 1.f / 2000.f;
 	ret.spatial_fast = CVAR_TO_BOOL(rt_spatial_reconstruction_fast);
+	ret.spatial_fast_bilateral = CVAR_TO_BOOL(rt_spatial_fast_bilateral);
 	ret.spatial_fast_firefly_sigma = volumeCvar(rt_spatial_fast_firefly_sigma, 1.f, 0.f, 16.f);
 	ret.spatial_fast_radius = volumeCvar(rt_spatial_reconstruction_fast_radius, 4.f, 0.f, 1024.f);
 	ret.direct_ris_spatial = CVAR_TO_BOOL(rt_direct_ris_spatial);
@@ -314,7 +315,7 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 	cvar_t *const temporal_settings[] = {vk_gi_sh_blur, rt_gi_sh_temporal,
 		rt_gi_poisson, rt_denoise_gi_by_sh, rt_separated_reflection, rt_disable_reprojection,
 		rt_disable_gi, rt_spatial_reconstruction, rt_bounces, rt_projected_sampling,
-		rt_spatial_fast_firefly_sigma, rt_spatial_reconstruction_fast, rt_direct_ris, rt_direct_ris_threshold, rt_direct_ris_roughness,
+		rt_spatial_fast_bilateral, rt_spatial_fast_firefly_sigma, rt_spatial_reconstruction_fast, rt_direct_ris, rt_direct_ris_threshold, rt_direct_ris_roughness,
 		rt_water_volumetric, rt_fog_volume_test, rt_fog_volume_density, rt_volumetric_divisor,
 		rt_fog_volume_color, rt_fog_volume_radius, rt_fog_volume_anisotropy, rt_fog_volume_fade,
 		rt_volumetric_steps, rt_volumetric_light_samples, rt_volumetric_history,

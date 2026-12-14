@@ -299,7 +299,8 @@ struct UniformBuffer {
 	uint spatial_fast;
 	float spatial_fast_radius;
 	float spatial_fast_firefly_sigma;
-	PAD(2)
+	uint spatial_fast_bilateral;
+	PAD(1)
 
 };
 

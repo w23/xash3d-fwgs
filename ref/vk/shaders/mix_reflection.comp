@@ -3,6 +3,7 @@
 
 layout(set = 0, binding = 0, rgba32f) uniform image2D out_opaque_lighting;
 layout(set = 0, binding = 7, rgba16f) uniform readonly image2D temporal_indirect_specular;
+layout(set = 0, binding = 8, rgba16f) uniform readonly image2D reflection_bilateral_specular;
 
 void main() {
     const ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
@@ -12,7 +13,9 @@ void main() {
         mode == DEBUG_DISPLAY_DIFFUSE)
         return;
 
-    vec3 specular = imageLoad(temporal_indirect_specular, pix).rgb;
+    vec3 specular = ubo.ubo.spatial_fast != 0u
+        ? imageLoad(reflection_bilateral_specular, pix).rgb
+        : imageLoad(temporal_indirect_specular, pix).rgb;
 
     // Scalar material occlusion for now; directional specular occlusion can replace this later.
     specular *= lightingAO(pix);

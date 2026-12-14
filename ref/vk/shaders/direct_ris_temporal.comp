@@ -75,6 +75,7 @@ void main() {
     imageStore(out_temporal_ris_radiance_specular, p, specular);
     imageStore(out_temporal_ris_radiance_meta, p,
         vec4(float((ubo.ubo.frame_counter & 65535u) + 1u), RIS_RADIANCE_VERSION, 0, 0));
+    if (ubo.ubo.spatial_fast != 0u) return;
     // Mandatory near light, sun and flashlight remain current-frame signals.
     vec3 near_d = imageLoad(ris_near_diffuse, p).rgb;
     vec3 near_s = imageLoad(ris_near_specular, p).rgb;

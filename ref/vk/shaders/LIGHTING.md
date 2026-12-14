@@ -405,3 +405,24 @@ light-target or reservoir-confidence gate is added here. The reservoir update
 continues to re-evaluate confidence as before. GI and reflection path reuse keep
 the original shuffled donor map. Saved UV and previous visibility are loaded
 from the newly selected direct-RIS donor, together with its reservoir.
+## Fast post-spatial bilateral
+
+`rt_spatial_fast_bilateral 1` enables one 5x5 filter (kernel radius 2) after each
+fast spatial gather: RIS diffuse, RIS specular and reflection. Set 0 to pass through.
+All 25 footprint samples have equal spatial weight; there are no Gaussian weights,
+exp/pow gates or dilated a-trous steps. Surface gates read the existing packed
+uint data: depth, oct8 shading normal and, for specular, five-bit roughness.
+Parameters are in `spatial_fast_bilateral_config.glsl`: normal dot cutoff 0.98,
+relative view-depth cutoff 1%, roughness fade 0.02..0.10. Specular/reflection also
+use a linear albedo RGB Euclidean-distance gate with cutoff 0.2, reading the
+already compact RGBA8 base_color_a image. Diffuse has no roughness/albedo gate.
+RIS confidence is normalized with the same weights as RGB; reflection alpha keeps
+the center hit length. The result feeds existing temporal passes. Reference and
+projected spatial paths are unchanged. Firefly suppression stays before spatial.
+
+Fast denoising order is prepare -> firefly -> reconstruction -> temporal ->
+bilateral -> composition. Temporal consumes reconstruction confidence directly.
+Radiance histories retain temporal output before bilateral to avoid recursively
+feeding spatial blur into temporal accumulation. RIS bilateral filters residual
+radiance, then adds current mandatory light. Reflection bilateral feeds composition;
+its temporal metadata alpha is preserved. Reference/non-fast paths are unchanged.

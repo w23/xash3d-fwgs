@@ -62,6 +62,7 @@ void VK_LoadCvarsAfterInit( void );
 	X(rt_direct_ris_spatial) \
 	X(rt_spatial_reconstruction_fast) \
 	X(rt_spatial_fast_firefly_sigma) \
+	X(rt_spatial_fast_bilateral) \
 	X(rt_spatial_reconstruction_fast_radius) \
 	X(rt_direct_ris_temporal) \
 	X(rt_direct_ris_temporal_reset_threshold) \
