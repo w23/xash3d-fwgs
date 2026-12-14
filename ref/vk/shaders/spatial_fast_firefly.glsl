@@ -47,7 +47,15 @@ void main() {
             float sigma=ubo.ubo.spatial_fast_firefly_sigma*sqrt(max(squares/weight_sum-mean*mean,0.0));
             float luma=fireflyLuma(color.rgb);
             // Scale RGB uniformly: only luminance changes, not chromaticity.
-            if(luma>0.0) color.rgb*=min(luma,mean+sigma)/luma;
+            if(luma>0.0) {
+                float scale=min(luma,mean+sigma)/luma;
+                color.rgb*=scale;
+#if FAST_KIND != 2
+                // Visible contributions that are suppressed by firefly rejection
+                // should not retain their unsuppressed confidence importance.
+                color.a*=scale;
+#endif
+            }
         }
     }
     imageStore(FAST_FILTERED_COLOR,p,color);

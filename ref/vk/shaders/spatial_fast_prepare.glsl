@@ -24,12 +24,15 @@ layout(set=0,binding=6,rgba8) uniform readonly image2D temporal_direct_ris_visib
 layout(set=0,binding=7,rgba8) uniform readonly image2D ris_confidence;
 #endif
 layout(set=0,binding=8,rgba32f) uniform readonly image2D geometry_prev_position;
+#if FAST_KIND == 1
+layout(set=0,binding=9,rgba8) uniform readonly image2D base_color_a;
+#endif
 layout(set=0,binding=20,rgba32ui) uniform writeonly uimage2D FAST_PACK_OUT;
 layout(set=0,binding=21,rgba16f) uniform writeonly image2D FAST_COLOR_OUT;
 void main() {
     ivec2 p=ivec2(gl_GlobalInvocationID.xy);
     if(any(greaterThanEqual(p,ubo.ubo.res)) || ubo.ubo.spatial_fast==0u) return;
-    vec4 pos=imageLoad(position_t,p); vec3 color=vec3(0); uvec4 encoded=uvec4(0);
+    vec4 pos=imageLoad(position_t,p); vec3 color=vec3(0); float importance=0.0; uvec4 encoded=uvec4(0);
     if(pos.w>0.0) {
         vec3 N=normalDecode(imageLoad(normals_gs,p).zw);
 #if FAST_KIND == 2
@@ -68,10 +71,26 @@ void main() {
         // Experimental white lobe; material Fresnel is applied by the receiver.
         color*=response;
 #endif
+#if FAST_KIND != 2
+        // Importance includes material response but deliberately excludes visibility:
+        // a newly occluded bright light must still invalidate radiance history.
+        if(valid) {
+            vec3 h=ray.xyz+V;
+            float vh=dot(h,h)>1e-10 ? clamp(dot(V,normalize(h)),0.0,1.0) : 0.0;
+            float schlick=spatialPow5(1.0-vh);
+#if FAST_KIND == 0
+            vec3 material_response=vec3((1.0-imageLoad(material_rmxx,p).g)*0.96*(1.0-schlick));
+#else
+            vec3 f0=mix(vec3(0.04),SRGBtoLINEAR(imageLoad(base_color_a,p).rgb),imageLoad(material_rmxx,p).g);
+            vec3 material_response=dot(h,h)>1e-10 ? mix(f0,vec3(1),schlick) : vec3(1);
+#endif
+            importance=dot(max(radiance.rgb*material_response,vec3(0)),vec3(0.2126,0.7152,0.0722));
+        }
+#endif
         if(!valid) color=vec3(0);
         float depth=abs((ubo.ubo.view*vec4(pos.xyz,1)).z);
         encoded=fastPack(depth,N,ray.xyz,R,rough,response,cone,confidence,valid,ray_length);
     }
     imageStore(FAST_PACK_OUT,p,encoded);
-    imageStore(FAST_COLOR_OUT,p,vec4(clamp(color,vec3(0),vec3(65504)),0));
+    imageStore(FAST_COLOR_OUT,p,vec4(clamp(color,vec3(0),vec3(65504)),clamp(importance,0.0,65504.0)));
 }

@@ -438,3 +438,14 @@ fixed Poisson stream tag for rotation: angles differ between pixels but remain
 stable across frames. Set 1 to use the frame random seed again. This applies to
 fast gathers and reference RIS/reflection spatial gathers. It does not change
 reservoir candidate RNG, normal-encoding dither, or the deduplication pass.
+
+Fast RIS spatial confidence uses radiance-weighted normalization. Prepare stores
+unoccluded luminance after the source material response in color alpha; RGB stays
+visibility-multiplied. Firefly suppression scales alpha together with visible RGB,
+but blocked samples retain unoccluded importance. The gather sums confidence times
+importance times its transfer weight, and divides by summed importance times the
+same weight. Invalid/zero-energy samples contribute no confidence mass; empty mass
+produces confidence 0. Replacement and visibility-change confidence flags are
+weighted this way together. Source-material luminance is a prepared approximation
+of receiver contribution; the existing lobe transfer gain is included during gather.
+Reference spatial reconstruction and reflection confidence behavior are unchanged.

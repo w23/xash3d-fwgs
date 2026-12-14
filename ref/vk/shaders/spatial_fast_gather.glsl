@@ -89,8 +89,11 @@ void main() {
 #if FAST_KIND == 2
     if((ubo.ubo.renderer_flags&RENDERER_FLAG_SEPARATED_REFLECTION)!=0u) f0=vec3(1);
 #endif
-    vec3 sum=imageLoad(FAST_COLOR_IN,p).rgb*fastMaterial(N,R,fastUnoct(c.y),f0,rm.y);
-    float total=1.0, confidence=fastConfidence(c);
+    vec4 center_color=imageLoad(FAST_COLOR_IN,p);
+    vec3 sum=center_color.rgb*fastMaterial(N,R,fastUnoct(c.y),f0,rm.y);
+    float total=1.0;
+    float confidence_weight=fastValid(c) ? max(center_color.a,0.0) : 0.0;
+    float confidence=confidence_weight*fastConfidence(c);
     bool enabled=depth>0.0;
 #if FAST_KIND == 2
     enabled=enabled && (ubo.ubo.renderer_flags&RENDERER_FLAG_REFLECTION_RECONSTRUCTION)!=0u;
@@ -131,7 +134,7 @@ void main() {
 #endif
 #endif
         if(w<=0.0) continue;
-        if(!fastValid(s)) { total+=w; confidence+=w*fastConfidence(s); continue; }
+        if(!fastValid(s)) { total+=w; continue; }
         vec3 L=fastUnoct(s.y); float receiver;
 #if FAST_KIND == 0
         receiver=max(dot(N,L),0.0);
@@ -141,13 +144,19 @@ void main() {
 #endif
         float source=fastUnresponse(s.y>>23);
         float gain=2.0*receiver/max(receiver+source,1e-6); w*=gain;
-        sum+=imageLoad(FAST_COLOR_IN,q).rgb*fastMaterial(N,R,L,f0,rm.y)*w;
-        confidence+=w*fastConfidence(s); total+=w;
+        vec4 source_color=imageLoad(FAST_COLOR_IN,q);
+        sum+=source_color.rgb*fastMaterial(N,R,L,f0,rm.y)*w;
+#if FAST_KIND != 2
+        float importance=w*max(source_color.a,0.0);
+        confidence+=importance*fastConfidence(s);
+        confidence_weight+=importance;
+#endif
+        total+=w;
     }
 #if FAST_KIND == 2
     float a=encodeReflectionLength(uintBitsToFloat(c.w));
 #else
-    float a=confidence/max(total,1e-6);
+    float a=confidence_weight>0.0 ? clamp(confidence/confidence_weight,0.0,1.0) : 0.0;
 #endif
     imageStore(FAST_RESULT,p,vec4(clamp(sum/max(total,1e-6),vec3(0),vec3(65504)),a));
 }
