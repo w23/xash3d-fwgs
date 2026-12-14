@@ -22,7 +22,7 @@ layout(set = 0, binding = 48, rgba32f) uniform readonly image2D prev_temporal_di
 layout(set = 0, binding = 49, rgba32f) uniform writeonly image2D out_ris_reproject_uv;
 layout(set = 0, binding = 50, rgba8) uniform readonly image2D prev_temporal_direct_ris_visibility;
 layout(set = 0, binding = 51, rgba32f) uniform writeonly image2D out_ris_reproject_auxiliary;
-layout(set = 0, binding = 43, rgba32f) uniform readonly image2D lc_path_reproject_shuffled;
+layout(set = 0, binding = 43, rgba32f) uniform readonly image2D direct_ris_reproject_rotated;
 layout(set = 0, binding = 37, rgba32f) uniform readonly image2D prev_temporal_direct_ris_diffuse;
 layout(set = 0, binding = 38, rgba32f) uniform readonly image2D prev_temporal_direct_ris_specular;
 layout(set = 0, binding = 39, rgba32f) uniform readonly image2D prev_temporal_direct_ris_meta;
@@ -365,9 +365,9 @@ void main() {
         bool keep_diffuse = rand01() >= ubo.ubo.direct_ris_restart_probability;
         bool keep_specular = rand01() >= ubo.ubo.direct_ris_restart_probability;
         // Both channels now address full-resolution reservoir histories.
-        ivec2 diffuse_source = ivec2(imageLoad(lc_path_reproject_shuffled, pixel).xy);
+        ivec2 diffuse_source = ivec2(imageLoad(direct_ris_reproject_rotated, pixel).xy);
         if (keep_diffuse) replayDonor(rd, diffuse_source, false, P, N, V, material);
-        ivec2 specular_source = ivec2(imageLoad(lc_path_reproject_shuffled, pixel).zw);
+        ivec2 specular_source = ivec2(imageLoad(direct_ris_reproject_rotated, pixel).zw);
         if (keep_specular) replayDonor(rs, specular_source, true, P, N, V, material);
 #elif defined(RIS_CANDIDATES_PASS)
         vec4 dr = imageLoad(ris_reproject_diffuse, pixel), sr = imageLoad(ris_reproject_specular, pixel);

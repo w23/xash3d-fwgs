@@ -207,6 +207,10 @@
 	"lc_path_shuffle": {
 		"comp": "lc_path_shuffle"
 	},
+	"direct_ris_rotate_donors": {
+		"bypass": ["heitz", "projected"],
+		"comp": "direct_ris_rotate_donors"
+	},
 	"direct_ris_reproject": {
 		"bypass": ["heitz", "projected"],
 		"comp": "direct_ris_reproject"

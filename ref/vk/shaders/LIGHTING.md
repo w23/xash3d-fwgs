@@ -390,3 +390,18 @@ and 0 clamps to the outer-ring mean. The radius-4 ring excludes the central 3x3
 and uses the existing packed gates. RGB is uniformly scaled and alpha preserved.
 Rejection runs only after prepare, before spatial reconstruction.
 Spatial output feeds temporal directly; no post-spatial firefly or a-trous passes are added.
+
+## Direct RIS permutation sampling
+
+After `lc_path_shuffle` resolves duplicate donors, `direct_ris_rotate_donors`
+creates a separate direct-RIS donor map.
+`RTXDI_ApplyPermutationSampling`, it adds a frame-uniform 2D offset in 0..3,
+XORs both previous-frame pixel coordinates with 3, then subtracts the offset.
+Invalid input donors remain invalid; pairs crossing viewport edges stay fixed.
+Diffuse is permuted without a normal test. Specular only permutes pairs whose
+previous-frame shading normals satisfy the symmetric dot threshold in
+`direct_ris_permutation_config.glsl` (default 0.98). No position, depth, roughness,
+light-target or reservoir-confidence gate is added here. The reservoir update
+continues to re-evaluate confidence as before. GI and reflection path reuse keep
+the original shuffled donor map. Saved UV and previous visibility are loaded
+from the newly selected direct-RIS donor, together with its reservoir.
