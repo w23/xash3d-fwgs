@@ -300,7 +300,7 @@ struct UniformBuffer {
 	float spatial_fast_radius;
 	float spatial_fast_firefly_sigma;
 	uint spatial_fast_bilateral;
-	PAD(1)
+	uint spatial_sampling_flags; // bit 0: donor permutation, bit 1: temporal Poisson rotation.
 
 };
 

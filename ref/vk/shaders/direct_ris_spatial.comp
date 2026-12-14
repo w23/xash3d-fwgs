@@ -75,7 +75,8 @@ void main() {
     } else if (imageLoad(position_t, p).w > 0.0) {
         Surface c = surfaceAt(p);
         vec3 f0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), c.rm.y);
-        float angle = 2.0 * kPi * uintToFloat01(xxhash32(uvec4(uvec2(p), ubo.ubo.random_seed, 0x706f6973u)));
+        uint rotation_seed=(ubo.ubo.spatial_sampling_flags & 2u)!=0u ? ubo.ubo.random_seed : 0u;
+        float angle = 2.0 * kPi * uintToFloat01(xxhash32(uvec4(uvec2(p), rotation_seed, 0x706f6973u)));
         float cs = cos(angle), sn = sin(angle);
         mat2 rotation = mat2(cs, sn, -sn, cs);
         vec4 stats = imageLoad(ris_luma_stats, p);

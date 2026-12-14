@@ -104,7 +104,8 @@ void main() {
     float radius=ubo.ubo.spatial_fast_radius;
 #endif
     enabled=enabled && radius>=1.0;
-    float angle=2.0*kPi*uintToFloat01(xxhash32(uvec4(uvec2(p),ubo.ubo.random_seed,0x706f6973u)));
+    uint rotation_seed=(ubo.ubo.spatial_sampling_flags & 2u)!=0u ? ubo.ubo.random_seed : 0u;
+    float angle=2.0*kPi*uintToFloat01(xxhash32(uvec4(uvec2(p),rotation_seed,0x706f6973u)));
     mat2 rotation=mat2(cos(angle),sin(angle),-sin(angle),cos(angle));
     if(enabled) for(int i=0;i<8;++i) {
         ivec2 q=p+ivec2(round(rotation*poisson[i]*radius));

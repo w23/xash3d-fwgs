@@ -426,3 +426,15 @@ Radiance histories retain temporal output before bilateral to avoid recursively
 feeding spatial blur into temporal accumulation. RIS bilateral filters residual
 radiance, then adds current mandatory light. Reflection bilateral feeds composition;
 its temporal metadata alpha is preserved. Reference/non-fast paths are unchanged.
+
+## Stable spatial sampling controls
+
+`rt_restir_permutation 0` (default) bypasses XOR-3 in the donor-map rotation
+shader for both direct RIS channels, copying the shuffled/deduplicated map.
+Set 1 to restore permutation. GI/reflection path donor maps are unchanged.
+
+`rt_spatial_poisson_temporal 0` (default) uses only pixel coordinates and the
+fixed Poisson stream tag for rotation: angles differ between pixels but remain
+stable across frames. Set 1 to use the frame random seed again. This applies to
+fast gathers and reference RIS/reflection spatial gathers. It does not change
+reservoir candidate RNG, normal-encoding dither, or the deduplication pass.

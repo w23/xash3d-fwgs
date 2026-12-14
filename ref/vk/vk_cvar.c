@@ -75,6 +75,8 @@ void VK_LoadCvarsAfterInit( void )
 		rt_direct_ris_confidence_ratio = gEngine.Cvar_Get("rt_direct_ris_confidence_ratio", "0.3", FCVAR_GLCONFIG, "Reset a direct reservoir when relative brightness change exceeds this fraction; 0.3 allows +/-30 percent (0 to 1000000)");
 		rt_direct_ris_history = gEngine.Cvar_Get("rt_direct_ris_history", "2000", FCVAR_GLCONFIG, "Mean direct reservoir lifetime in updates: random restart probability is 1/value; minimum 1, no hard history cap");
 		rt_spatial_reconstruction_fast_radius = gEngine.Cvar_Get("rt_spatial_reconstruction_fast_radius", "7", FCVAR_GLCONFIG, "Fast specular and reflection gather radius in pixels; diffuse uses rt_direct_ris_diffuse_radius");
+		rt_restir_permutation = gEngine.Cvar_Get("rt_restir_permutation", "0", FCVAR_GLCONFIG, "Enable XOR-3 donor permutation for all direct RIS reservoir channels");
+		rt_spatial_poisson_temporal = gEngine.Cvar_Get("rt_spatial_poisson_temporal", "0", FCVAR_GLCONFIG, "Vary spatial Poisson rotation across frames; 0 keeps a stable per-pixel angle");
 		rt_spatial_fast_bilateral = gEngine.Cvar_Get("rt_spatial_fast_bilateral", "1", FCVAR_GLCONFIG, "Post-spatial 5x5 bilateral filter using packed surface gates");
 		rt_spatial_fast_firefly_sigma = gEngine.Cvar_Get("rt_spatial_fast_firefly_sigma", "1", FCVAR_GLCONFIG, "Fast firefly upper limit: outer-ring mean plus this many sigma; 0 clamps to mean");
 		rt_spatial_reconstruction_fast = gEngine.Cvar_Get("rt_spatial_reconstruction_fast", "1", FCVAR_GLCONFIG, "Use packed spatial reconstruction for RIS and reflections");

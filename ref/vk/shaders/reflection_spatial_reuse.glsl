@@ -106,7 +106,8 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
     if (radius < 1.0 && !gatherFireflies) return center;
 
     // Rotate the gather between frames while keeping adjacent texels decorrelated.
-    float angle = 2.0*kPi*uintToFloat01(xxhash32(uvec4(uvec2(p),ubo.ubo.random_seed,0x706f6973u)));
+    uint rotation_seed=(ubo.ubo.spatial_sampling_flags & 2u)!=0u ? ubo.ubo.random_seed : 0u;
+    float angle = 2.0*kPi*uintToFloat01(xxhash32(uvec4(uvec2(p),rotation_seed,0x706f6973u)));
     float c = cos(angle), s = sin(angle);
     mat2 rotation = mat2(c,s,-s,c);
 

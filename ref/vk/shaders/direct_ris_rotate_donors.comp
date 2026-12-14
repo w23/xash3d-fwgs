@@ -34,7 +34,12 @@ ivec2 permutedDonor(ivec2 source, ivec2 offset, bool specular) {
 void main() {
     ivec2 p=ivec2(gl_GlobalInvocationID.xy);
     if(!inside(p)) return;
-    ivec4 sources=ivec4(imageLoad(lc_path_reproject_shuffled,p));
+    vec4 shuffled=imageLoad(lc_path_reproject_shuffled,p);
+    if((ubo.ubo.spatial_sampling_flags & 1u)==0u) {
+        imageStore(out_direct_ris_reproject_rotated,p,shuffled);
+        return;
+    }
+    ivec4 sources=ivec4(shuffled);
     uint uniform_random=xxhash32(uvec2(ubo.ubo.random_seed,ubo.ubo.frame_counter));
     ivec2 offset=ivec2(int(uniform_random&3u),int((uniform_random>>2)&3u));
     sources.xy=permutedDonor(sources.xy,offset,false);
