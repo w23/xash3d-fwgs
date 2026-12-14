@@ -70,7 +70,7 @@ void VK_LoadCvarsAfterInit( void )
 		rt_disable_reprojection = gEngine.Cvar_Get("rt_disable_reprojection", "0", FCVAR_GLCONFIG, "Disable direct light, diffuse SH and reflection temporal filtering; preserve path reservoir reuse");
 		rt_projected_sampling = gEngine.Cvar_Get("rt_projected_sampling", "0", FCVAR_GLCONFIG, "Use stochastic direct lighting with adaptive temporal accumulation");
 		rt_direct_ris = gEngine.Cvar_Get("rt_direct_ris", "1", FCVAR_GLCONFIG, "Experimental mandatory near lighting plus temporal ReSTIR residual and lobe reconstruction");
-		rt_direct_ris_threshold = gEngine.Cvar_Get("rt_direct_ris_threshold", "0.25", FCVAR_GLCONFIG, "Area/distance squared threshold for the mandatory direct-light radius (0.0001 to 16)");
+		rt_direct_ris_threshold = gEngine.Cvar_Get("rt_direct_ris_threshold", "0.1", FCVAR_GLCONFIG, "Area/distance squared threshold for the mandatory direct-light radius (0.0001 to 16)");
 		rt_direct_ris_roughness = gEngine.Cvar_Get("rt_direct_ris_roughness", "0.35", FCVAR_GLCONFIG, "Minimum roughness for specular reservoir selection only (0.05 to 1)");
 		rt_direct_ris_confidence_ratio = gEngine.Cvar_Get("rt_direct_ris_confidence_ratio", "0.3", FCVAR_GLCONFIG, "Reset a direct reservoir when relative brightness change exceeds this fraction; 0.3 allows +/-30 percent (0 to 1000000)");
 		rt_direct_ris_history = gEngine.Cvar_Get("rt_direct_ris_history", "2000", FCVAR_GLCONFIG, "Mean direct reservoir lifetime in updates: random restart probability is 1/value; minimum 1, no hard history cap");

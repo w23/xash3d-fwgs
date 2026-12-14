@@ -230,7 +230,11 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
 
 	const uint selected = uint(light_grid.clusters_[cluster_index].polygons[rand_range(num_polygons)]);
 
-	const PolygonLight poly = lights.m.polygons[selected];
+	PolygonLight poly = lights.m.polygons[selected];
+#ifdef DIRECT_PRIMARY_RADIUS_SPLIT
+    if((ubo.ubo.renderer_flags&RENDERER_FLAG_DIRECT_RIS)!=0u)
+        poly.emissive*=directPolygonRadius(poly,P);
+#endif
 	const SampleContext ctx = buildSampleContext(P, N, view_dir);
 	sampleSinglePolygonLight(P, N, view_dir, ctx, material, poly, xi, diffuse, specular);
 
@@ -260,7 +264,11 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
 	for (uint index = 0; index < lights.m.num_polygons; ++index) {
 #endif
 
-		const PolygonLight poly = lights.m.polygons[index];
+		PolygonLight poly = lights.m.polygons[index];
+#ifdef DIRECT_PRIMARY_RADIUS_SPLIT
+    if((ubo.ubo.renderer_flags&RENDERER_FLAG_DIRECT_RIS)!=0u)
+        poly.emissive*=directPolygonRadius(poly,P);
+#endif
 
 		const float plane_dist = dot(poly.plane, vec4(P, 1.f));
 
@@ -328,7 +336,11 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
 		const uint index = i;
 #endif
 
-		const PolygonLight poly = lights.m.polygons[index];
+		PolygonLight poly = lights.m.polygons[index];
+#ifdef DIRECT_PRIMARY_RADIUS_SPLIT
+    if((ubo.ubo.renderer_flags&RENDERER_FLAG_DIRECT_RIS)!=0u)
+        poly.emissive*=directPolygonRadius(poly,P);
+#endif
 
 		const vec3 dir = poly.center - P;
 		const vec3 light_dir = normalize(dir);
@@ -355,7 +367,11 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
 	}
 
 #if 0
-	const PolygonLight poly = lights.m.polygons[selected - 1];
+	PolygonLight poly = lights.m.polygons[selected - 1];
+#ifdef DIRECT_PRIMARY_RADIUS_SPLIT
+    if((ubo.ubo.renderer_flags&RENDERER_FLAG_DIRECT_RIS)!=0u)
+        poly.emissive*=directPolygonRadius(poly,P);
+#endif
 	const vec3 emissive = poly.emissive;
 	vec3 poly_diffuse = vec3(0.), poly_specular = vec3(0.);
 	evalSplitBRDF(N, normalize(poly.center-P), view_dir, material, poly_diffuse, poly_specular);
@@ -363,7 +379,11 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
 	specular += emissive * total_contrib;
 #else
 	const SampleContext ctx = buildSampleContext(P, N, view_dir);
-	const PolygonLight poly = lights.m.polygons[selected - 1];
+	PolygonLight poly = lights.m.polygons[selected - 1];
+#ifdef DIRECT_PRIMARY_RADIUS_SPLIT
+    if((ubo.ubo.renderer_flags&RENDERER_FLAG_DIRECT_RIS)!=0u)
+        poly.emissive*=directPolygonRadius(poly,P);
+#endif
 #ifdef PROJECTED
 		const vec4 light_sample_dir = getPolygonLightSampleProjected(ctx, poly, xi);
 #else

@@ -13,6 +13,7 @@ vec3 heitzLightRandom() {
 }
 #endif
 
+#define DIRECT_PRIMARY_RADIUS_SPLIT
 #include "light.glsl"
 
 void readNormals(ivec2 uv, out vec3 geometry_normal, out vec3 shading_normal) {

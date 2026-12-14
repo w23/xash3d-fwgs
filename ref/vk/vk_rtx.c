@@ -395,7 +395,7 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 						  SET_RENDERER_FLAG(vk_gi_sh_blur, RENDERER_FLAG_GI_SH_BLUR) |
 						  SET_RENDERER_FLAG(rt_gi_sh_temporal, RENDERER_FLAG_GI_SH_TEMPORAL) |
 						  SET_RENDERER_FLAG(rt_disable_reprojection, RENDERER_FLAG_DISABLE_REPROJECTION) |
-						  (g_rtx.projected_sampling ? RENDERER_FLAG_PROJECTED_SAMPLING : 0) |
+						  ((g_rtx.direct_ris ? rt_projected_sampling->value == 1.f : g_rtx.projected_sampling) ? RENDERER_FLAG_PROJECTED_SAMPLING : 0) |
 						  (g_rtx.direct_ris ? RENDERER_FLAG_DIRECT_RIS : 0) |
 						  RENDERER_FLAG_FIREFLY_REJECTION;
 #undef SET_RENDERER_FLAG

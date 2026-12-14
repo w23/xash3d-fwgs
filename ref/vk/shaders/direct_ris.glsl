@@ -45,8 +45,6 @@ layout(set = 0, binding = 48, rgba32f) uniform readonly image2D temporal_direct_
 layout(set = 0, binding = 49, rgba8) uniform writeonly image2D out_temporal_direct_ris_visibility;
 layout(set = 0, binding = 50, rgba32f) uniform readonly image2D ris_candidate_auxiliary;
 layout(set = 0, binding = 51, rgba8) uniform writeonly image2D out_ris_confidence;
-layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_ris_near_diffuse;
-layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_ris_near_specular;
 layout(set = 0, binding = 37, rgba32f) uniform readonly image2D temporal_direct_ris_diffuse;
 layout(set = 0, binding = 38, rgba32f) uniform readonly image2D temporal_direct_ris_specular;
 layout(set = 0, binding = 44, rgba16f) uniform writeonly image2D out_ris_lobe_diffuse;
@@ -72,6 +70,7 @@ layout(set = 0, binding = 33, std430) readonly buffer Vertices { Vertex a[]; } v
 #define LTC_RECONSTRUCTION_LOBES
 #endif
 #include "light.glsl"
+#include "direct_light_radius.glsl"
 
 
 // Reservoirs carry a light identity and a persistent vec2 surface sample.
@@ -90,18 +89,8 @@ struct DirectReservoir {
     float previous_visibility;
 };
 
-float nearMask(vec3 delta, float area) {
-    float radius = sqrt(max(area / ubo.ubo.direct_ris.x, 0.0));
-    return radius > 0.0 ? 1.0 - smoothstep(0.75 * radius, radius, length(delta)) : 0.0;
-}
-
-float pointNear(PointLight light, vec3 P) {
-    return nearMask(light.origin_r2.xyz - P, kPi * light.origin_r2.w);
-}
-
-float polygonNear(PolygonLight light, vec3 P) {
-    return nearMask(light.center - P, light.area);
-}
+float pointNear(PointLight light, vec3 P) { return directPointRadius(light,P); }
+float polygonNear(PolygonLight light, vec3 P) { return directPolygonRadius(light,P); }
 
 bool clusterAt(vec3 P, out uint cluster) {
     ivec3 cell = ivec3(floor(P / LIGHT_GRID_CELL_SIZE)) - lights.m.grid_min_cell;
@@ -270,68 +259,6 @@ void shadeLtc(uint id, vec3 P, vec3 N, vec3 V, MaterialProperties material, out 
         accumulatePointLightLtc(lights.m.point_lights[id - 1u], P, N, V, material, diffuse, specular);
 }
 
-void shadeProjectedPoint(PointLight light, vec3 P, vec3 N, vec3 V, MaterialProperties material,
-    out vec3 diffuse, out vec3 specular) {
-    diffuse = specular = vec3(0);
-    bool environment = light.environment != 0u;
-    vec3 axis = light.dir_stopdot2.xyz;
-    float distance = 0.0;
-    float cos_radius = clamp(light.dir_stopdot2.w, 0.0, 1.0);
-    float solid_angle = 2.0 * kPi * (1.0 - cos_radius);
-    if (!environment) {
-        vec3 delta = light.origin_r2.xyz - P;
-        float distance2 = dot(delta, delta);
-        if (light.origin_r2.w <= 0.0 || distance2 <= light.origin_r2.w) return;
-        distance = sqrt(distance2);
-        axis = delta / distance;
-        // Match the CPU's emitting-half-space rejection even when the finite
-        // visible disk straddles the spot's hemisphere boundary.
-        if (light.dir_stopdot2.w >= 0.0 && dot(axis, light.dir_stopdot2.xyz) < 0.0) return;
-        float sin_radius2 = light.origin_r2.w / distance2;
-        cos_radius = sqrt(max(1.0 - sin_radius2, 0.0));
-        solid_angle = 2.0 * kPi * sin_radius2 / (1.0 + cos_radius);
-    }
-    vec3 L = normalize(orthonormalBasisZ(axis) * sampleConeZ(vec2(rand01(), rand01()), cos_radius));
-    float attenuation = environment ? 1.0 : ltcSpotAttenuation(light, L);
-    if (attenuation <= 0.0 || dot(N, L) <= 0.0) return;
-    if (environment ? shadowedSky(P, L) : shadowed(P, L, distance + shadow_offset_fudge)) return;
-    evalSplitBRDF(N, L, V, material, diffuse, specular);
-    diffuse *= light.color_stopdot.rgb * (solid_angle * attenuation);
-    specular *= light.color_stopdot.rgb * (solid_angle * attenuation);
-}
-
-void shadeNear(uint id, vec3 P, vec3 N, vec3 V, MaterialProperties material,
-    inout vec3 diffuse, inout vec3 specular) {
-    float mask;
-    if (id >= RIS_POLYGON) mask = polygonNear(lights.m.polygons[id - RIS_POLYGON], P);
-    else {
-        PointLight light = lights.m.point_lights[id - 1u];
-        mask = light.environment != 0u || light.full_direct != 0u ? 1.0 : pointNear(light, P);
-    }
-    if (mask <= 0.0) return;
-    vec3 d = vec3(0), s = vec3(0);
-    if (ubo.ubo.direct_ris.w == 1.0) {
-        if (id < RIS_POLYGON) shadeProjectedPoint(lights.m.point_lights[id - 1u], P, N, V, material, d, s);
-        else {
-            PolygonLight light = lights.m.polygons[id - RIS_POLYGON];
-            float plane_distance = dot(light.plane, vec4(P, 1));
-            if (plane_distance <= 0.01) return;
-            vec4 sample_direction = getPolygonLightSampleProjected(buildProjectedSampleContext(P, N), light, vec2(rand01(), rand01()));
-            float cosine = max(dot(N, sample_direction.xyz), 0.0);
-            if (sample_direction.w <= 0.0 || cosine <= 0.0) return;
-            float distance = -plane_distance / dot(sample_direction.xyz, light.plane.xyz);
-            if (shadowed(P, sample_direction.xyz, distance)) return;
-            evalSplitBRDF(N, sample_direction.xyz, V, material, d, s);
-            // Projected solid-angle sampling has pdf = cos(theta) / integral.
-            vec3 weight = light.emissive * (sample_direction.w / cosine);
-            d *= weight;
-            s *= weight;
-        }
-    } else shadeLtc(id, P, N, V, material, d, s);
-    diffuse += mask * d;
-    specular += mask * s;
-}
-
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ubo.ubo.res))) return;
@@ -405,20 +332,7 @@ void main() {
             }
         }
 #else
-        // All visibility rays, including mandatory lighting, belong to stage 3.
-        uint cluster;
-        if (clusterAt(P, cluster)) {
-            uint near_points = uint(light_grid.clusters_[cluster].num_near_point_lights);
-            uint near_polygons = uint(light_grid.clusters_[cluster].num_near_polygons);
-            for (uint j = 0u; j < near_points; ++j) {
-                uint index = uint(light_grid.clusters_[cluster].point_lights[j]);
-                if (index < lights.m.num_point_lights) shadeNear(index + 1u, P, N, V, material, diffuse, specular);
-            }
-            for (uint j = 0u; j < near_polygons; ++j) {
-                uint index = uint(light_grid.clusters_[cluster].polygons[j]);
-                if (index < lights.m.num_polygons) shadeNear(RIS_POLYGON + index, P, N, V, material, diffuse, specular);
-            }
-        }
+        // Mandatory direct light is shaded and denoised by the original passes.
         lobe_diffuse.a = lobe_specular.a = 1.0;
         ltc_white_lobe = ubo.ubo.direct_ris_spatial != 0u;
         ltc_defer_visibility = ltc_white_lobe;
@@ -468,16 +382,6 @@ void main() {
     imageStore(out_temporal_direct_ris_uv, pixel, vec4(rd.uv, rs.uv));
     imageStore(out_ris_candidate_auxiliary, pixel, vec4(rd.confidence, rs.confidence, rd.previous_visibility, rs.previous_visibility));
 #else
-    // Preserve the original raw RIS composition before half-float storage.
-    // The disabled reconstruction path must not introduce an extra rounding
-    // of near and residual signals just to compare with the old estimator.
-    if (ubo.ubo.direct_ris_spatial == 0u) {
-        diffuse += lobe_diffuse.rgb;
-        specular += lobe_specular.rgb;
-        lobe_diffuse.rgb = lobe_specular.rgb = vec3(0);
-    }
-    imageStore(out_ris_near_diffuse, pixel, vec4(clamp(diffuse, vec3(0), vec3(65504)), 0));
-    imageStore(out_ris_near_specular, pixel, vec4(clamp(specular, vec3(0), vec3(65504)), 0));
     imageStore(out_ris_lobe_diffuse, pixel, vec4(clamp(lobe_diffuse.rgb, vec3(0), vec3(65504)), lobe_diffuse.a));
     imageStore(out_ris_lobe_specular, pixel, vec4(clamp(lobe_specular.rgb, vec3(0), vec3(65504)), lobe_specular.a));
     vec2 valid_visibility = vec2(float(sample_diffuse.w > 0.0), float(sample_specular.w > 0.0));

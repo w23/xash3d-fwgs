@@ -449,3 +449,20 @@ produces confidence 0. Replacement and visibility-change confidence flags are
 weighted this way together. Source-material luminance is a prepared approximation
 of receiver contribution; the existing lobe transfer gain is included during gather.
 Reference spatial reconstruction and reflection confidence behavior are unchanged.
+
+## Mandatory direct lighting in the RIS graph
+
+Mandatory light now uses the original direct-light passes and their full existing
+Heitz or projected denoising chain. The primary direct samplers apply the shared
+`direct_light_radius.glsl` near mask to each light's intensity only in RIS mode.
+Heitz analytic, shadowed and unshadowed signals therefore share the same mask;
+projected initial shading and relighting use the same mask automatically.
+With RIS, rt_projected_sampling=1 selects projected; other values select Heitz.
+Non-RIS graph selection retains its existing semantics. The RIS graph includes
+both original chains; the existing renderer flag skips the inactive chain.
+`direct_ris_near_resolve` selects the denoised mandatory signal for composition.
+The duplicate mandatory shading implementation has been removed from direct RIS.
+Candidate target and final residual LTC shading both retain 1-nearMask, using the
+same shared radius formula. Sun and full_direct lights remain entirely mandatory.
+Earlier descriptions of an unfiltered mandatory signal or a near sampler inside
+the reservoir shading stage are superseded by this path.

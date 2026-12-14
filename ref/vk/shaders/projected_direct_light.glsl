@@ -41,6 +41,7 @@ layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D PROJECTED_SPECU
 #define RAY_QUERY
 #define LIGHT_POLYGON_ANALYTIC 0
 #define LIGHT_POINT_ANALYTIC 0
+#define DIRECT_PRIMARY_RADIUS_SPLIT
 #include "light.glsl"
 #include "projected_direct_common.glsl"
 #ifdef PROJECTED_RELIGHT

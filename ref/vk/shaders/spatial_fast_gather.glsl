@@ -53,6 +53,13 @@ void main() {
         return;
     }
 #endif
+#if FAST_KIND != 2
+    if(ubo.ubo.direct_ris_spatial==0u) {
+        // Raw RIS is already material shaded; avoid applying material twice.
+        imageStore(FAST_RESULT,p,vec4(imageLoad(FAST_COLOR_IN,p).rgb,0));
+        return;
+    }
+#endif
     uvec4 c=imageLoad(FAST_PACK_IN,p); float depth=fastDepth(c);
 #if FAST_KIND == 2
     // Narrow mirror lobes can collapse after oct8/log8 quantization. Preserve
