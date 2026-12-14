@@ -383,3 +383,10 @@ RIS keeps white LTC lobes. This intentionally approximates the previous filter.
 Depth/normal/roughness gates use packed values; RIS retains the rational variance
 weight and filters confidence with the same weights as radiance. Material values
 are read only at the receiver. Changing fast mode resets temporal histories.
+
+Fast firefly rejection uses an upper-only mean + sigma*standard-deviation clamp.
+`rt_spatial_fast_firefly_sigma 1` is the default; smaller values are stricter,
+and 0 clamps to the outer-ring mean. The radius-4 ring excludes the central 3x3
+and uses the existing packed gates. RGB is uniformly scaled and alpha preserved.
+Rejection runs only after prepare, before spatial reconstruction.
+Spatial output feeds temporal directly; no post-spatial firefly or a-trous passes are added.

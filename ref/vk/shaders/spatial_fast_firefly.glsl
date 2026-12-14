@@ -44,10 +44,10 @@ void main() {
         }
         if(weight_sum>0.0) {
             float mean=sum/weight_sum;
-            float sigma=2.0*sqrt(max(squares/weight_sum-mean*mean,0.0));
+            float sigma=ubo.ubo.spatial_fast_firefly_sigma*sqrt(max(squares/weight_sum-mean*mean,0.0));
             float luma=fireflyLuma(color.rgb);
             // Scale RGB uniformly: only luminance changes, not chromaticity.
-            if(luma>0.0) color.rgb*=clamp(luma,max(mean-sigma,0.0),mean+sigma)/luma;
+            if(luma>0.0) color.rgb*=min(luma,mean+sigma)/luma;
         }
     }
     imageStore(FAST_FILTERED_COLOR,p,color);
