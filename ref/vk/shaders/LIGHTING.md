@@ -1,5 +1,15 @@
 # Lighting passes
 
+`rt_disable_blending_for_bounces 1` skips the additional legacy blend ray query
+for secondary diffuse transport, including light-cache bounces, and reflections
+with source roughness greater than 0.05. Only the `lc_reflection` pass retains
+additive/glow and mix coverage for sharp reflections (roughness <= 0.05).
+Diffuse bounces and cached secondary reflections in the primary transparency path
+skip blending at every roughness; the latter also skip their decal query.
+Set 0 to restore secondary blending for
+all roughness values. Primary visibility and water-interface transport are
+unchanged. Toggling the setting invalidates accumulated lighting history.
+
 ## ReSTIR naming
 
 `restir` names the stochastic direct-lighting pipeline, its passes, reservoir

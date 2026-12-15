@@ -48,6 +48,7 @@ void VK_LoadCvarsAfterInit( void );
 	X(rt_separated_reflection) \
 	X(rt_denoise_gi_by_sh) \
 	X(rt_disable_gi) \
+	X(rt_disable_blending_for_bounces) \
 	X(rt_spatial_reconstruction) \
 	X(vk_gi_sh_blur) \
 	X(rt_gi_sh_temporal) \

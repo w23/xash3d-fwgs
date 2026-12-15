@@ -152,10 +152,19 @@ vec4 traceLegacyBlending(vec3 pos, vec3 dir, float L) {
 }
 
 // Secondary lighting is accumulated in linear HDR, with legacy coverage retained.
-vec4 traceBounceBlending(vec3 pos, vec3 dir, float distance) {
-	if ((ubo.ubo.debug_flags & DEBUG_FLAG_WHITE_FURNACE) != 0u)
+vec4 traceBounceBlending(vec3 pos, vec3 dir, float distance, float roughness) {
+	if ((ubo.ubo.debug_flags & DEBUG_FLAG_WHITE_FURNACE) != 0u) {
 		return vec4(0., 0., 0., 1.);
+	}
+	if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_BLENDING_FOR_BOUNCES) != 0u && roughness > 0.05) {
+		return vec4(0., 0., 0., 1.);
+	}
 	return SRGBtoLINEAR(traceLegacyBlending(pos, dir, distance, false));
+}
+
+vec4 traceBounceBlending(vec3 pos, vec3 dir, float distance) {
+	// Diffuse transport has no sharp specular lobe to preserve.
+	return traceBounceBlending(pos, dir, distance, 1.0);
 }
 
 #endif //ifndef TRACE_SIMPLE_BLENDING_GLSL_INCLUDED

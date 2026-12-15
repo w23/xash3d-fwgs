@@ -316,7 +316,7 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 	// A change of signal representation must not blend in the previous mode.
 	cvar_t *const temporal_settings[] = {vk_gi_sh_blur, rt_gi_sh_temporal,
 		rt_gi_poisson, rt_denoise_gi_by_sh, rt_separated_reflection, rt_disable_reprojection,
-		rt_disable_gi, rt_spatial_reconstruction, rt_bounces, rt_projected_sampling,
+		rt_disable_gi, rt_disable_blending_for_bounces, rt_spatial_reconstruction, rt_bounces, rt_projected_sampling,
 		rt_restir_permutation, rt_restir_poisson_temporal, rt_restir_spatial_fast_bilateral, rt_restir_spatial_fast_firefly_sigma, rt_restir_spatial_fast, rt_restir, rt_restir_light_threshold, rt_restir_roughness,
 		rt_water_volumetric, rt_fog_volume_test, rt_fog_volume_density, rt_volumetric_divisor,
 		rt_fog_volume_color, rt_fog_volume_radius, rt_fog_volume_anisotropy, rt_fog_volume_fade,
@@ -390,6 +390,7 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 						  SET_RENDERER_FLAG(rt_separated_reflection, RENDERER_FLAG_SEPARATED_REFLECTION) |
 						  SET_RENDERER_FLAG(rt_denoise_gi_by_sh, RENDERER_FLAG_DENOISE_GI_BY_SH) |
 						  SET_RENDERER_FLAG(rt_disable_gi, RENDERER_FLAG_DISABLE_GI) |
+						  SET_RENDERER_FLAG(rt_disable_blending_for_bounces, RENDERER_FLAG_DISABLE_BLENDING_FOR_BOUNCES) |
 						  SET_RENDERER_FLAG(rt_spatial_reconstruction, RENDERER_FLAG_REFLECTION_RECONSTRUCTION) |
 						  SET_RENDERER_FLAG(rt_gi_poisson, RENDERER_FLAG_GI_POISSON) |
 						  SET_RENDERER_FLAG(vk_gi_sh_blur, RENDERER_FLAG_GI_SH_BLUR) |

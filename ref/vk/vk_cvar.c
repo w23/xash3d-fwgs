@@ -69,6 +69,7 @@ void VK_LoadCvarsAfterInit( void )
 		rt_gi_poisson = gEngine.Cvar_Get("rt_gi_poisson", "1", FCVAR_GLCONFIG, "Enable Poisson reconstruction of indirect diffuse SH");
 		rt_disable_reprojection = gEngine.Cvar_Get("rt_disable_reprojection", "0", FCVAR_GLCONFIG, "Disable direct light, diffuse SH and reflection temporal filtering; preserve path reservoir reuse");
 		rt_projected_sampling = gEngine.Cvar_Get("rt_projected_sampling", "0", FCVAR_GLCONFIG, "Use stochastic direct lighting with adaptive temporal accumulation");
+		rt_disable_blending_for_bounces = gEngine.Cvar_Get("rt_disable_blending_for_bounces", "1", FCVAR_GLCONFIG, "Skip secondary-ray blending except for reflections with roughness <= 0.05");
 		rt_restir = gEngine.Cvar_Get("rt_restir", "0", FCVAR_GLCONFIG, "Experimental mandatory near lighting plus temporal ReSTIR residual and lobe reconstruction");
 		rt_restir_light_threshold = gEngine.Cvar_Get("rt_restir_light_threshold", "0.05", FCVAR_GLCONFIG, "Area/distance squared threshold for the mandatory direct-light radius (0.0001 to 16)");
 		rt_restir_roughness = gEngine.Cvar_Get("rt_restir_roughness", "0.35", FCVAR_GLCONFIG, "Minimum roughness for specular reservoir selection only (0.05 to 1)");

@@ -66,7 +66,7 @@ float reflectionSkyLod(float roughness, float pdf) {
     return clamp(0.5 * log2(sample_solid_angle / texel_solid_angle), 0.0, float(textureQueryLevels(skybox) - 1));
 }
 
-vec3 cachedHit(vec3 origin, vec3 direction, float sky_lod, out vec4 hit, out vec4 identity, out vec3 previous_hit) {
+vec3 cachedHit(vec3 origin, vec3 direction, float sky_lod, float roughness, out vec4 hit, out vec4 identity, out vec3 previous_hit) {
     hit = vec4(0);
     identity = vec4(0);
     previous_hit = vec3(0);
@@ -75,7 +75,7 @@ vec3 cachedHit(vec3 origin, vec3 direction, float sky_lod, out vec4 hit, out vec
     lcTraceRay(rq, origin, direction);
     bool committed = rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
     float distance = committed ? rayQueryGetIntersectionTEXT(rq, true) : LC_TRACE_DISTANCE;
-    vec4 blend = traceBounceBlending(origin, direction, distance);
+    vec4 blend = traceBounceBlending(origin, direction, distance, roughness);
 
     if (!committed) {
         return blend.rgb + blend.a * sampleSkybox(direction, sky_lod);
@@ -163,7 +163,7 @@ vec3 traceReflection(uint r, vec3 P, vec3 G, vec3 N, vec3 V, MaterialProperties 
             throughput /= pdf;
         }
 
-        incident = cachedHit(P + G * 0.01, L, reflectionSkyLod(rm.x, pdf), hit, identity, previous_hit);
+        incident = cachedHit(P + G * 0.01, L, reflectionSkyLod(rm.x, pdf), rm.x, hit, identity, previous_hit);
         value = incident * throughput;
     }
 

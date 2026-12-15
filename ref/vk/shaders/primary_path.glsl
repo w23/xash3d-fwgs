@@ -123,7 +123,9 @@ vec3 cachedReflection(vec3 origin, vec3 direction, float roughness, float path_l
 		RayPayloadPrimary hit = EMPTY_HIT;
 		primaryRayHit(rq, hit, path_length);
 		if (hit.hit_t.w > 0.0) {
-			traceDecals(hit);
+			if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_BLENDING_FOR_BOUNCES) == 0u) {
+				traceDecals(hit);
+			}
 			return blend.rgb + blend.a * (lcCachedIrradiance(rayLightmapUV(rq), normalDecode(hit.normals_gs.zw))
 				* hit.base_color_a.rgb + hit.emissive.rgb);
 		}
