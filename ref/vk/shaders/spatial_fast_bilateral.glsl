@@ -47,17 +47,21 @@ void main() {
     float roughness=fastRough(data);
     vec3 albedo=imageLoad(base_color_a,p).rgb;
 #endif
-    // Center is one of 25 equal-footprint taps. All other weights are gates.
+    // Linear radial falloff. The half-texel margin retains the outer axial taps
+    // while excluding square corners from the circular footprint.
+    const float radius=float(FAST_BILATERAL_KERNEL)+0.5;
     vec4 sum=center; float total=1.0;
     for(int y=-FAST_BILATERAL_KERNEL;y<=FAST_BILATERAL_KERNEL;++y)
     for(int x=-FAST_BILATERAL_KERNEL;x<=FAST_BILATERAL_KERNEL;++x) {
         if(x==0 && y==0) continue;
+        float radial_weight=max(1.0-length(vec2(x,y))/radius,0.0);
+        if(radial_weight<=0.0) continue;
         ivec2 q=p+ivec2(x,y);
         if(any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,ubo.ubo.res))) continue;
         uvec4 other=imageLoad(FAST_PACK_IN,q); float other_depth=fastDepth(other);
         if(!(other_depth>0.0)) continue;
         float relative_depth=abs(depth-other_depth)/max(min(depth,other_depth),1e-5);
-        float w=max(1.0-relative_depth/FAST_BILATERAL_DEPTH_FRACTION,0.0);
+        float w=radial_weight*max(1.0-relative_depth/FAST_BILATERAL_DEPTH_FRACTION,0.0);
         if(w<=0.0) continue;
         float normal_error=max(1.0-dot(normal,fastUnoct(other.x>>16)),0.0);
         w*=1.0-smoothstep(0.0,1.0-FAST_BILATERAL_NORMAL_MIN_DOT,normal_error);
