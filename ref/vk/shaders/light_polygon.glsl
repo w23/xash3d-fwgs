@@ -253,7 +253,7 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
 
 	PolygonLight poly = lights.m.polygons[selected];
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
-    if((ubo.ubo.renderer_flags&RENDERER_FLAG_DIRECT_RIS)!=0u)
+    if((ubo.ubo.renderer_flags&RENDERER_FLAG_RESTIR)!=0u)
         poly.emissive*=directPolygonRadius(poly,P);
 #endif
 	const SampleContext ctx = buildSampleContext(P, N, view_dir);
@@ -291,7 +291,7 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
 
         PolygonLight poly = lights.m.polygons[index];
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
-        if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DIRECT_RIS) != 0u) {
+        if ((ubo.ubo.renderer_flags & RENDERER_FLAG_RESTIR) != 0u) {
             poly.emissive *= directPolygonRadius(poly, P);
         }
 #endif
@@ -370,7 +370,7 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
 
         PolygonLight poly = lights.m.polygons[index];
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
-        if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DIRECT_RIS) != 0u) {
+        if ((ubo.ubo.renderer_flags & RENDERER_FLAG_RESTIR) != 0u) {
             poly.emissive *= directPolygonRadius(poly, P);
         }
 #endif
@@ -404,7 +404,7 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
 #if 0
 	PolygonLight poly = lights.m.polygons[selected - 1];
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
-    if((ubo.ubo.renderer_flags&RENDERER_FLAG_DIRECT_RIS)!=0u)
+    if((ubo.ubo.renderer_flags&RENDERER_FLAG_RESTIR)!=0u)
         poly.emissive*=directPolygonRadius(poly,P);
 #endif
 	const vec3 emissive = poly.emissive;
@@ -417,7 +417,7 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
     const SampleContext ctx = buildSampleContext(P, N, view_dir);
     PolygonLight poly = lights.m.polygons[selected - 1];
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
-    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DIRECT_RIS) != 0u) {
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_RESTIR) != 0u) {
         poly.emissive *= directPolygonRadius(poly, P);
     }
 #endif

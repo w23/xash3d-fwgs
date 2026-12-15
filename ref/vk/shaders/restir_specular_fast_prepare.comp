@@ -1,0 +1,7 @@
+#version 460
+#define FAST_KIND 1
+#define FAST_RAY restir_sample_specular
+#define FAST_LOBE restir_lobe_specular
+#define FAST_PACK_OUT out_restir_specular_fast_packed
+#define FAST_COLOR_OUT out_restir_specular_fast_color
+#include "spatial_fast_prepare.glsl"

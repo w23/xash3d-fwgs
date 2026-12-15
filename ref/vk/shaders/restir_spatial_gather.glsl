@@ -1,36 +1,36 @@
 // Included twice: specialize both gathers at compile time, with no runtime
 // channel branches or unused diffuse/specular source loads and calculations.
-#if RIS_SPECULAR
-#define RIS_GATHER reconstructSpecular
-#define RIS_LOBE ris_lobe_specular
-#define RIS_RAY ris_sample_specular
-#define RIS_LIGHT temporal_direct_ris_specular
-#define RIS_CHANNEL 1
-#define RIS_STATS yw
+#if RESTIR_SPECULAR
+#define RESTIR_GATHER reconstructSpecular
+#define RESTIR_LOBE restir_lobe_specular
+#define RESTIR_RAY restir_sample_specular
+#define RESTIR_LIGHT temporal_restir_specular
+#define RESTIR_CHANNEL 1
+#define RESTIR_STATS yw
 #else
-#define RIS_GATHER reconstructDiffuse
-#define RIS_LOBE ris_lobe_diffuse
-#define RIS_RAY ris_sample_diffuse
-#define RIS_LIGHT temporal_direct_ris_diffuse
-#define RIS_CHANNEL 0
-#define RIS_STATS xz
+#define RESTIR_GATHER reconstructDiffuse
+#define RESTIR_LOBE restir_lobe_diffuse
+#define RESTIR_RAY restir_sample_diffuse
+#define RESTIR_LIGHT temporal_restir_diffuse
+#define RESTIR_CHANNEL 0
+#define RESTIR_STATS xz
 #endif
-vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, float plane_tolerance) {
-    vec4 center = imageLoad(RIS_LOBE, p), center_ray = imageLoad(RIS_RAY, p);
+vec4 RESTIR_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, float plane_tolerance) {
+    vec4 center = imageLoad(RESTIR_LOBE, p), center_ray = imageLoad(RESTIR_RAY, p);
     vec3 center_color = center.rgb;
     vec2 confidence_sum = vec2(0);
 
-    gatherDirectConfidence(confidence_sum, imageLoad(ris_confidence, p), RIS_CHANNEL, 1.0);
+    gatherDirectConfidence(confidence_sum, imageLoad(restir_confidence, p), RESTIR_CHANNEL, 1.0);
     if (center_ray.w > 0.0) {
-        center_color *= materialResponse(c, center_ray.xyz, f0, RIS_SPECULAR != 0);
+        center_color *= materialResponse(c, center_ray.xyz, f0, RESTIR_SPECULAR != 0);
     } else {
         center_color = vec3(0);
     }
-    float center_visibility = imageLoad(temporal_direct_ris_visibility, p)[RIS_CHANNEL];
-    uint center_light = uint(imageLoad(RIS_LIGHT, p).x);
+    float center_visibility = imageLoad(temporal_restir_visibility, p)[RESTIR_CHANNEL];
+    uint center_light = uint(imageLoad(RESTIR_LIGHT, p).x);
     float alpha = c.rm.x * c.rm.x;
-    float radius = ubo.ubo.direct_ris_diffuse_radius;
-#if RIS_SPECULAR
+    float radius = ubo.ubo.restir_diffuse_radius;
+#if RESTIR_SPECULAR
     vec3 reflected = reflect(-c.V, c.N);
     vec3 surface_params = vec3(1.0 / max(viewDepth(c.P), 1e-5), mix(0.005, 0.25, alpha), 1.0 / max(alpha, 0.02));
 
@@ -42,7 +42,7 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
         float min_radius = RECON_MIN_RADIUS * smoothstep(0.004, 0.15, c.rm.x);
 
         radius = clamp(2.0 * alpha * center_ray.w * pixels_per_world, min_radius, RECON_MAX_RADIUS) *
-                 ubo.ubo.direct_ris_specular_radius_scale;
+                 ubo.ubo.restir_specular_radius_scale;
     }
 #endif
     if (radius < 1.0) {
@@ -65,13 +65,13 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
         if (!inside(q) || imageLoad(position_t, q).w <= 0.0) {
             continue;
         }
-        vec4 source = imageLoad(RIS_LOBE, q), ray = imageLoad(RIS_RAY, q);
+        vec4 source = imageLoad(RESTIR_LOBE, q), ray = imageLoad(RESTIR_RAY, q);
 
         if (source.a <= 0.0) {
             continue;
         }
         Surface s = surfaceAt(q);
-#if RIS_SPECULAR
+#if RESTIR_SPECULAR
         float weight = surfaceWeightSpecular(c, s, alpha, surface_params);
 #else
         float weight = surfaceWeightDiffuse(plane_tolerance, c, s);
@@ -79,9 +79,9 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
         if (weight <= 0.0) {
             continue;
         }
-        vec4 source_stats = imageLoad(ris_luma_stats, q);
+        vec4 source_stats = imageLoad(restir_luma_stats, q);
 
-        weight *= directVarianceWeight(center_stats, source_stats.RIS_STATS);
+        weight *= directVarianceWeight(center_stats, source_stats.RESTIR_STATS);
         if (weight <= 0.0) {
             continue;
         }
@@ -89,11 +89,11 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
         // unoccluded lobe and endpoint; their visibility is stored separately.
         if (ray.w <= 0.0) {
             weight_sum += weight;
-            gatherDirectConfidence(confidence_sum, imageLoad(ris_confidence, q), RIS_CHANNEL, weight);
+            gatherDirectConfidence(confidence_sum, imageLoad(restir_confidence, q), RESTIR_CHANNEL, weight);
             continue;
         }
-        bool same_light = center_light != 0u && uint(imageLoad(RIS_LIGHT, q).x) == center_light;
-        float visibility = imageLoad(temporal_direct_ris_visibility, q)[RIS_CHANNEL];
+        bool same_light = center_light != 0u && uint(imageLoad(RESTIR_LIGHT, q).x) == center_light;
+        float visibility = imageLoad(temporal_restir_visibility, q)[RESTIR_CHANNEL];
 
         if (same_light) {
             // Count each valid ray once, including occluded rays. Geometry
@@ -110,18 +110,18 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
 
         if (distance <= 1e-6) {
             weight_sum += weight;
-            gatherDirectConfidence(confidence_sum, imageLoad(ris_confidence, q), RIS_CHANNEL, weight);
+            gatherDirectConfidence(confidence_sum, imageLoad(restir_confidence, q), RESTIR_CHANNEL, weight);
             continue;
         }
         vec3 L = to_sample / distance;
 
         if (dot(c.G, L) <= 0.0 || dot(c.N, L) <= 0.0) {
             weight_sum += weight;
-            gatherDirectConfidence(confidence_sum, imageLoad(ris_confidence, q), RIS_CHANNEL, weight);
+            gatherDirectConfidence(confidence_sum, imageLoad(restir_confidence, q), RESTIR_CHANNEL, weight);
             continue;
         }
         float source_response, center_response;
-#if RIS_SPECULAR
+#if RESTIR_SPECULAR
         {
             float source_alpha = max(s.rm.x * s.rm.x, sqrt(1e-5));
             float spot_radius = RECON_SPOT_RADIUS_SCALE * source_alpha * ray.w;
@@ -140,7 +140,7 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
         // would cancel the newly applied material response for a uniform signal.
         float gain = 2.0 * center_response / max(center_response + source_response, 1e-6);
         float w = weight * gain;
-        vec3 contribution = source.rgb * materialResponse(c, L, f0, RIS_SPECULAR != 0) * w;
+        vec3 contribution = source.rgb * materialResponse(c, L, f0, RESTIR_SPECULAR != 0) * w;
 
         if (same_light) {
             same_light_sum += contribution;
@@ -149,7 +149,7 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
             sum += contribution * visibility;
         }
         weight_sum += w;
-        gatherDirectConfidence(confidence_sum, imageLoad(ris_confidence, q), RIS_CHANNEL, w);
+        gatherDirectConfidence(confidence_sum, imageLoad(restir_confidence, q), RESTIR_CHANNEL, w);
     }
     // Without three rays, retain ordinary per-sample visibility blending.
     vec3 own_light = same_light_visible_sum;
@@ -164,9 +164,9 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
     return vec4((sum + own_light) / max(weight_sum, 1e-6), resolveDirectConfidence(confidence_sum));
 }
 
-#undef RIS_GATHER
-#undef RIS_LOBE
-#undef RIS_RAY
-#undef RIS_LIGHT
-#undef RIS_CHANNEL
-#undef RIS_STATS
+#undef RESTIR_GATHER
+#undef RESTIR_LOBE
+#undef RESTIR_RAY
+#undef RESTIR_LIGHT
+#undef RESTIR_CHANNEL
+#undef RESTIR_STATS

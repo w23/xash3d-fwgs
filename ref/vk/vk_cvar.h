@@ -54,23 +54,23 @@ void VK_LoadCvarsAfterInit( void );
 	X(rt_gi_poisson) \
 	X(rt_disable_reprojection) \
 	X(rt_projected_sampling) \
-	X(rt_direct_ris) \
-	X(rt_direct_ris_threshold) \
-	X(rt_direct_ris_roughness) \
-	X(rt_direct_ris_confidence_ratio) \
-	X(rt_direct_ris_history) \
-	X(rt_direct_ris_spatial) \
-	X(rt_spatial_reconstruction_fast) \
-	X(rt_spatial_fast_firefly_sigma) \
-	X(rt_spatial_fast_bilateral) \
+	X(rt_restir) \
+	X(rt_restir_light_threshold) \
+	X(rt_restir_roughness) \
+	X(rt_restir_confidence_ratio) \
+	X(rt_restir_history) \
+	X(rt_restir_spatial) \
+	X(rt_restir_spatial_fast) \
+	X(rt_restir_spatial_fast_firefly_sigma) \
+	X(rt_restir_spatial_fast_bilateral) \
 	X(rt_restir_permutation) \
-	X(rt_spatial_poisson_temporal) \
-	X(rt_spatial_reconstruction_fast_radius) \
-	X(rt_direct_ris_temporal) \
-	X(rt_direct_ris_temporal_reset_threshold) \
-	X(rt_direct_ris_candidates) \
-	X(rt_direct_ris_diffuse_radius) \
-	X(rt_direct_ris_specular_radius_scale) \
+	X(rt_restir_poisson_temporal) \
+	X(rt_restir_spatial_fast_radius) \
+	X(rt_restir_temporal) \
+	X(rt_restir_temporal_reset_threshold) \
+	X(rt_restir_candidates) \
+	X(rt_restir_diffuse_radius) \
+	X(rt_restir_specular_radius_scale) \
 
 #define EXTERN_CVAR(cvar) extern cvar_t *cvar;
 DECLARE_CVAR(EXTERN_CVAR)

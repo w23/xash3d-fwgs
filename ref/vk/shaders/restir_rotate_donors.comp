@@ -5,12 +5,12 @@
 #undef GLSL
 #include "utils.glsl"
 #include "noise.glsl"
-#include "direct_ris_permutation_config.glsl"
+#include "restir_permutation_config.glsl"
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0) uniform UBO { UniformBuffer ubo; } ubo;
 layout(set=0,binding=1,rgba32f) uniform readonly image2D lc_path_reproject_shuffled;
 layout(set=0,binding=2,rgba16f) uniform readonly image2D prev_normals_gs;
-layout(set=0,binding=20,rgba32f) uniform writeonly image2D out_direct_ris_reproject_rotated;
+layout(set=0,binding=20,rgba32f) uniform writeonly image2D out_restir_reproject_rotated;
 
 bool inside(ivec2 p) {
     return all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ubo.ubo.res));
@@ -33,7 +33,7 @@ ivec2 permutedDonor(ivec2 source, ivec2 offset, bool specular) {
         vec3 b = normalDecode(imageLoad(prev_normals_gs, target).zw);
         // Both directions use the same test. Rejecting only one side would
         // duplicate a donor instead of exchanging a pair.
-        if (dot(a, b) < DIRECT_RIS_PERMUTATION_SPECULAR_NORMAL_MIN_DOT) {
+        if (dot(a, b) < RESTIR_PERMUTATION_SPECULAR_NORMAL_MIN_DOT) {
             return source;
         }
     }
@@ -49,7 +49,7 @@ void main() {
     vec4 shuffled = imageLoad(lc_path_reproject_shuffled, p);
 
     if ((ubo.ubo.spatial_sampling_flags & 1u) == 0u) {
-        imageStore(out_direct_ris_reproject_rotated, p, shuffled);
+        imageStore(out_restir_reproject_rotated, p, shuffled);
         return;
     }
     ivec4 sources = ivec4(shuffled);
@@ -58,5 +58,5 @@ void main() {
 
     sources.xy = permutedDonor(sources.xy, offset, false);
     sources.zw = permutedDonor(sources.zw, offset, true);
-    imageStore(out_direct_ris_reproject_rotated, p, vec4(sources));
+    imageStore(out_restir_reproject_rotated, p, vec4(sources));
 }

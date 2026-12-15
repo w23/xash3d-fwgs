@@ -18,16 +18,16 @@ layout(set=0,binding=2,rgba16f) uniform readonly image2D FAST_COLOR_IN;
 layout(set=0,binding=3,rgba8) uniform readonly image2D material_rmxx;
 layout(set=0,binding=4,rgba8) uniform readonly image2D base_color_a;
 #if FAST_KIND != 2
-layout(set=0,binding=5,rgba32f) uniform readonly image2D ris_luma_stats;
-layout(set=0,binding=12,rgba16f) uniform readonly image2D ris_confidence;
+layout(set=0,binding=5,rgba32f) uniform readonly image2D restir_luma_stats;
+layout(set=0,binding=12,rgba16f) uniform readonly image2D restir_confidence;
 #endif
 #if FAST_KIND == 2
 layout(set=0,binding=6,rgba16f) uniform readonly image2D firefly_filtered_specular;
 #endif
 #if FAST_KIND == 1
-layout(set=0,binding=6,rgba16f) uniform readonly image2D ris_lobe_specular;
-layout(set=0,binding=7,rgba32f) uniform readonly image2D ris_sample_specular;
-layout(set=0,binding=8,rgba8) uniform readonly image2D temporal_direct_ris_visibility;
+layout(set=0,binding=6,rgba16f) uniform readonly image2D restir_lobe_specular;
+layout(set=0,binding=7,rgba32f) uniform readonly image2D restir_sample_specular;
+layout(set=0,binding=8,rgba8) uniform readonly image2D temporal_restir_visibility;
 layout(set=0,binding=9,rgba32f) uniform readonly image2D position_t;
 layout(set=0,binding=10,rgba16f) uniform readonly image2D normals_gs;
 layout(set=0,binding=11,rgba32f) uniform readonly image2D geometry_prev_position;
@@ -63,7 +63,7 @@ void main() {
     }
 #endif
 #if FAST_KIND != 2
-    if (ubo.ubo.direct_ris_spatial == 0u) {
+    if (ubo.ubo.restir_spatial == 0u) {
         // Raw RIS is already material shaded; avoid applying material twice.
         imageStore(FAST_RESULT, p, vec4(imageLoad(FAST_COLOR_IN, p).rgb, 0));
         return;
@@ -85,7 +85,7 @@ void main() {
 #endif
 #if FAST_KIND == 1
     if (imageLoad(material_rmxx, p).r < 0.004 || !fastValid(c) || ((c.y >> 23) & 255u) == 0u) {
-        vec4 ray = imageLoad(ris_sample_specular, p);
+        vec4 ray = imageLoad(restir_sample_specular, p);
         vec3 result = vec3(0);
 
         if (ray.w > 0.0) {
@@ -101,9 +101,9 @@ void main() {
             vec3 F0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), material.y);
             vec3 fresnel = dot(ray.xyz + view, ray.xyz + view) > 1e-10 ? spotFresnel(view, ray.xyz, F0) : vec3(1);
 
-            result = imageLoad(ris_lobe_specular, p).rgb * imageLoad(temporal_direct_ris_visibility, p).y * fresnel;
+            result = imageLoad(restir_lobe_specular, p).rgb * imageLoad(temporal_restir_visibility, p).y * fresnel;
         }
-        imageStore(FAST_RESULT, p, vec4(clamp(result, vec3(0), vec3(65504)), imageLoad(ris_confidence, p).y));
+        imageStore(FAST_RESULT, p, vec4(clamp(result, vec3(0), vec3(65504)), imageLoad(restir_confidence, p).y));
         return;
     }
 #endif
@@ -122,17 +122,17 @@ void main() {
 #if FAST_KIND != 2
     vec2 confidence = vec2(0);
 
-    gatherDirectConfidence(confidence, imageLoad(ris_confidence, p), FAST_KIND, 1.0);
+    gatherDirectConfidence(confidence, imageLoad(restir_confidence, p), FAST_KIND, 1.0);
 #endif
     bool enabled = depth > 0.0;
 #if FAST_KIND == 2
     enabled = enabled && (ubo.ubo.renderer_flags & RENDERER_FLAG_REFLECTION_RECONSTRUCTION) != 0u;
 #else
-    enabled = enabled && ubo.ubo.direct_ris_spatial != 0u;
-    vec4 center_stats = imageLoad(ris_luma_stats, p);
+    enabled = enabled && ubo.ubo.restir_spatial != 0u;
+    vec4 center_stats = imageLoad(restir_luma_stats, p);
 #endif
 #if FAST_KIND == 0
-    float radius = ubo.ubo.direct_ris_diffuse_radius;
+    float radius = ubo.ubo.restir_diffuse_radius;
 #else
     float radius = ubo.ubo.spatial_fast_radius;
 #endif
@@ -166,7 +166,7 @@ void main() {
             w *= 1.0 - smoothstep(0.1, 0.7, abs(sa - alpha) / max(alpha, 0.02));
 #endif
 #if FAST_KIND != 2
-            vec4 stats = imageLoad(ris_luma_stats, q);
+            vec4 stats = imageLoad(restir_luma_stats, q);
 #if FAST_KIND == 0
             w *= directVarianceWeight(center_stats.xz, stats.xz);
 #else
@@ -178,7 +178,7 @@ void main() {
             }
             if (!fastValid(s)) {
 #if FAST_KIND != 2
-                gatherDirectConfidence(confidence, imageLoad(ris_confidence, q), FAST_KIND, w);
+                gatherDirectConfidence(confidence, imageLoad(restir_confidence, q), FAST_KIND, w);
 #endif
                 total += w;
                 continue;
@@ -200,7 +200,7 @@ void main() {
 
             sum += source_color.rgb * fastMaterial(N, R, L, f0, rm.y) * w;
 #if FAST_KIND != 2
-            gatherDirectConfidence(confidence, imageLoad(ris_confidence, q), FAST_KIND, w);
+            gatherDirectConfidence(confidence, imageLoad(restir_confidence, q), FAST_KIND, w);
 #endif
             total += w;
         }

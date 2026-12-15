@@ -52,7 +52,7 @@ void computePointLights(vec3 P, vec3 N, uint cluster_index, vec3 view_dir, Mater
 #if LIGHT_POINT_ANALYTIC
         PointLight sampled_light=lights.m.point_lights[i];
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
-        if((ubo.ubo.renderer_flags&RENDERER_FLAG_DIRECT_RIS)!=0u) {
+        if((ubo.ubo.renderer_flags&RENDERER_FLAG_RESTIR)!=0u) {
             float mask=directPointRadius(sampled_light,P);
             if(mask<=0.0) continue;
             sampled_light.color_stopdot.rgb*=mask;
@@ -66,7 +66,7 @@ void computePointLights(vec3 P, vec3 N, uint cluster_index, vec3 view_dir, Mater
 		vec3 light_dir;
         vec3 color = lights.m.point_lights[i].color_stopdot.rgb;
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
-        if((ubo.ubo.renderer_flags&RENDERER_FLAG_DIRECT_RIS)!=0u) {
+        if((ubo.ubo.renderer_flags&RENDERER_FLAG_RESTIR)!=0u) {
             float mask=directPointRadius(lights.m.point_lights[i],P);
             if(mask<=0.0) continue;
             color*=mask;

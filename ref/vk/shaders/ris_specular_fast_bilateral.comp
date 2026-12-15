@@ -1,7 +1,0 @@
-#version 460
-#define FAST_KIND 1
-#define FAST_PACK_IN ris_specular_fast_packed
-#define BILATERAL_INPUT temporal_ris_radiance_specular
-#define BILATERAL_OUTPUT out_ris_direct_specular
-#define BILATERAL_NEAR ris_near_specular
-#include "spatial_fast_bilateral.glsl"

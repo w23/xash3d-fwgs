@@ -45,7 +45,7 @@ void main() {
     // Match the mirror bypass in reflection spatial; use unquantized roughness.
     enabled = enabled && imageLoad(material_rmxx, p).r >= FAST_BILATERAL_REFLECTION_MIRROR_ROUGHNESS;
 #else
-    enabled = enabled && ubo.ubo.direct_ris_spatial != 0u;
+    enabled = enabled && ubo.ubo.restir_spatial != 0u;
 #endif
     if (!enabled) {
         storeBilateral(p, center);

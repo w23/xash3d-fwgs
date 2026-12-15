@@ -247,7 +247,7 @@ struct LightCluster {
 #define RENDERER_FLAG_GI_SH_TEMPORAL (1<<11)
 #define RENDERER_FLAG_DISABLE_REPROJECTION (1<<12)
 #define RENDERER_FLAG_PROJECTED_SAMPLING (1<<13)
-#define RENDERER_FLAG_DIRECT_RIS (1<<14)
+#define RENDERER_FLAG_RESTIR (1<<14)
 
 struct UniformBuffer {
 	mat4 inv_proj, inv_view;
@@ -288,14 +288,14 @@ struct UniformBuffer {
 	float volumetric_distance;
 	float water_volume_cone;
 	STRUCT FogVolume fog_volumes[MAX_FOG_VOLUMES];
-	vec4 direct_ris; // Geometric threshold, target roughness floor, confidence ratio, near sampler (1=projected).
-	float direct_ris_restart_probability;
-	uint direct_ris_spatial;
-	float direct_ris_diffuse_radius;
-	float direct_ris_specular_radius_scale;
-	uint direct_ris_temporal;
-	uint direct_ris_candidates;
-	float direct_ris_temporal_reset_threshold;
+	vec4 restir; // Geometric threshold, target roughness floor, confidence ratio, near sampler (1=projected).
+	float restir_restart_probability;
+	uint restir_spatial;
+	float restir_diffuse_radius;
+	float restir_specular_radius_scale;
+	uint restir_temporal;
+	uint restir_candidates;
+	float restir_temporal_reset_threshold;
 	uint spatial_fast;
 	float spatial_fast_radius;
 	float spatial_fast_firefly_sigma;

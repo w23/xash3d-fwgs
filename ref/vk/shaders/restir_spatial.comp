@@ -13,28 +13,28 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
-layout(set = 0, binding = 3, rgba16f) uniform readonly image2D ris_lobe_diffuse;
-layout(set = 0, binding = 4, rgba16f) uniform readonly image2D ris_lobe_specular;
-layout(set = 0, binding = 5, rgba32f) uniform readonly image2D ris_sample_diffuse;
-layout(set = 0, binding = 6, rgba32f) uniform readonly image2D ris_sample_specular;
+layout(set = 0, binding = 3, rgba16f) uniform readonly image2D restir_lobe_diffuse;
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D restir_lobe_specular;
+layout(set = 0, binding = 5, rgba32f) uniform readonly image2D restir_sample_diffuse;
+layout(set = 0, binding = 6, rgba32f) uniform readonly image2D restir_sample_specular;
 layout(set = 0, binding = 7, rgba32f) uniform readonly image2D position_t;
 layout(set = 0, binding = 8, rgba16f) uniform readonly image2D normals_gs;
 layout(set = 0, binding = 9, rgba8) uniform readonly image2D material_rmxx;
 layout(set = 0, binding = 10, rgba8) uniform readonly image2D base_color_a;
 layout(set = 0, binding = 11, rgba32f) uniform readonly image2D geometry_prev_position;
-layout(set = 0, binding = 12, rgba32f) uniform readonly image2D temporal_direct_ris_diffuse;
-layout(set = 0, binding = 13, rgba32f) uniform readonly image2D temporal_direct_ris_specular;
-layout(set = 0, binding = 14, rgba8) uniform readonly image2D temporal_direct_ris_visibility;
-layout(set = 0, binding = 15, rgba16f) uniform readonly image2D ris_confidence;
-layout(set = 0, binding = 16, rgba32f) uniform readonly image2D ris_luma_stats;
-layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_ris_spatial_diffuse;
-layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_ris_spatial_specular;
+layout(set = 0, binding = 12, rgba32f) uniform readonly image2D temporal_restir_diffuse;
+layout(set = 0, binding = 13, rgba32f) uniform readonly image2D temporal_restir_specular;
+layout(set = 0, binding = 14, rgba8) uniform readonly image2D temporal_restir_visibility;
+layout(set = 0, binding = 15, rgba16f) uniform readonly image2D restir_confidence;
+layout(set = 0, binding = 16, rgba32f) uniform readonly image2D restir_luma_stats;
+layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_restir_spatial_diffuse;
+layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_restir_spatial_specular;
 
 bool inside(ivec2 p) {
     return all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ubo.ubo.res));
 }
 
-#include "direct_ris_material.glsl"
+#include "restir_material.glsl"
 #include "direct_variance_weight.glsl"
 #include "direct_temporal_confidence.glsl"
 
@@ -62,12 +62,12 @@ float surfaceWeightSpecular(Surface c, Surface s, float alpha, vec3 params) {
     return weight;
 }
 
-#define RIS_SPECULAR 0
-#include "direct_ris_spatial_gather.glsl"
-#undef RIS_SPECULAR
-#define RIS_SPECULAR 1
-#include "direct_ris_spatial_gather.glsl"
-#undef RIS_SPECULAR
+#define RESTIR_SPECULAR 0
+#include "restir_spatial_gather.glsl"
+#undef RESTIR_SPECULAR
+#define RESTIR_SPECULAR 1
+#include "restir_spatial_gather.glsl"
+#undef RESTIR_SPECULAR
 
 void main() {
     if (ubo.ubo.spatial_fast != 0u) {
@@ -80,9 +80,9 @@ void main() {
     }
     vec4 diffuse = vec4(0), specular = vec4(0);
 
-    if (ubo.ubo.direct_ris_spatial == 0u) {
-        diffuse.rgb = imageLoad(ris_lobe_diffuse, p).rgb;
-        specular.rgb = imageLoad(ris_lobe_specular, p).rgb;
+    if (ubo.ubo.restir_spatial == 0u) {
+        diffuse.rgb = imageLoad(restir_lobe_diffuse, p).rgb;
+        specular.rgb = imageLoad(restir_lobe_specular, p).rgb;
     } else if (imageLoad(position_t, p).w > 0.0) {
         Surface c = surfaceAt(p);
         vec3 f0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), c.rm.y);
@@ -90,13 +90,13 @@ void main() {
         float angle = 2.0 * kPi * uintToFloat01(xxhash32(uvec4(uvec2(p), rotation_seed, 0x706f6973u)));
         float cs = cos(angle), sn = sin(angle);
         mat2 rotation = mat2(cs, sn, -sn, cs);
-        vec4 stats = imageLoad(ris_luma_stats, p);
+        vec4 stats = imageLoad(restir_luma_stats, p);
         float plane_tolerance = imageLoad(position_t, p).w * 0.01;
 
         diffuse = reconstructDiffuse(p, c, f0, rotation, stats.xz, plane_tolerance);
         specular = reconstructSpecular(p, c, f0, rotation, stats.yw, plane_tolerance);
     }
-    imageStore(out_ris_spatial_diffuse, p, vec4(clamp(diffuse.rgb, vec3(0), vec3(65504)), clamp(diffuse.a, 0.0, 1.0)));
-    imageStore(out_ris_spatial_specular, p,
+    imageStore(out_restir_spatial_diffuse, p, vec4(clamp(diffuse.rgb, vec3(0), vec3(65504)), clamp(diffuse.a, 0.0, 1.0)));
+    imageStore(out_restir_spatial_specular, p,
                vec4(clamp(specular.rgb, vec3(0), vec3(65504)), clamp(specular.a, 0.0, 1.0)));
 }

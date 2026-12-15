@@ -1,7 +1,7 @@
 #ifndef DIRECT_TEMPORAL_ACCUMULATION_GLSL
 #define DIRECT_TEMPORAL_ACCUMULATION_GLSL
 
-// The original projected direct-light history rule, shared with direct RIS.
+// The original projected direct-light history rule, shared with ReSTIR.
 vec4 accumulateProjectedDirect(vec3 current, vec4 history, float confidence) {
     const float history_age = min(history.a, PROJECTED_MAX_HISTORY - 1.0);
     const float weight = confidence * history_age / (1.0 + history_age);

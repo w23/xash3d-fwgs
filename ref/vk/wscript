@@ -161,7 +161,7 @@ def build(bld):
 	bld(
 		source = meatpipes,
 		features = 'sebastian',
-		meatpipe_variants = [('heitz', ''), ('projected', '_projected'), ('ris', '_ris')],
+		meatpipe_variants = [('heitz', ''), ('projected', '_projected'), ('restir', '_restir')],
 		install_path = bld.env.LIBDIR + '/valve'
 	)
 	#print(things.tasks())

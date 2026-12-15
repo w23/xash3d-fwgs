@@ -2,7 +2,7 @@
 #define DIRECT_LIGHT_RADIUS_GLSL
 
 float directRadiusMask(vec3 delta, float area) {
-    float radius = sqrt(max(area / ubo.ubo.direct_ris.x, 0.0));
+    float radius = sqrt(max(area / ubo.ubo.restir.x, 0.0));
 
     return radius > 0.0 ? 1.0 - smoothstep(0.75 * radius, radius, length(delta)) : 0.0;
 }

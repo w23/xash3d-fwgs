@@ -1,6 +1,0 @@
-#version 460
-#define FAST_KIND 1
-#define FAST_PACK_IN ris_specular_fast_packed
-#define FAST_RAW_COLOR ris_specular_fast_color
-#define FAST_FILTERED_COLOR out_ris_specular_fast_filtered
-#include "spatial_fast_firefly.glsl"

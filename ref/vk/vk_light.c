@@ -1281,7 +1281,7 @@ void RT_LightsFrameBegin( void ) {
 }
 
 float RT_LightsNearThreshold( void ) {
-	const float value = rt_direct_ris_threshold->value;
+	const float value = rt_restir_light_threshold->value;
 	return isfinite(value) ? bound(0.0001f, value, 16.f) : 0.25f;
 }
 

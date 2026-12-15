@@ -1,5 +1,5 @@
-#ifndef DIRECT_RIS_MATERIAL_GLSL
-#define DIRECT_RIS_MATERIAL_GLSL
+#ifndef RESTIR_MATERIAL_GLSL
+#define RESTIR_MATERIAL_GLSL
 
 struct Surface {
     vec3 P, G, N, V;

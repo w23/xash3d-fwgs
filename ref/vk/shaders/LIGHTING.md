@@ -1,6 +1,27 @@
 # Lighting passes
 
-`rt.json` builds two direct-lighting variants. Changing `rt_projected_sampling`
+## ReSTIR naming
+
+`restir` names the stochastic direct-lighting pipeline, its passes, reservoir
+histories and spatial reconstruction resources. The graph variant is `restir`
+and its compiled file is `rt_restir.meat`.
+
+Console controls formerly prefixed `rt_direct_ris` now use `rt_restir`;
+the near-light cutoff is `rt_restir_light_threshold`. Shared reconstruction
+controls are `rt_restir_spatial_fast`, `rt_restir_spatial_fast_radius`,
+`rt_restir_spatial_fast_bilateral`, `rt_restir_spatial_fast_firefly_sigma`
+and `rt_restir_poisson_temporal`. These shared controls retain their existing
+effects on reflection reconstruction. `rt_restir_permutation` remains the
+direct-light reservoir permutation control. Defaults and behavior are unchanged.
+Old console names are not aliases; update saved configs to the new names.
+
+General renderer controls retain their names: `rt_disable_reprojection` bypasses
+radiance accumulation, while `rt_projected_sampling` also chooses the mandatory
+near-light sampler. `rt_spatial_reconstruction` controls reflection reuse.
+Indirect diffuse and reflection paths keep their distinct GI/reflection names.
+RIS still denotes the resampled importance sampling operation in algorithm comments.
+
+`rt.json` builds three direct-lighting variants. Changing `rt_restir` or `rt_projected_sampling`
 loads the selected variant and invalidates temporal history. The bypassed passes
 and their branch-local images, including history, are absent from that graph.
 
@@ -113,11 +134,11 @@ auto exposure. Projected direct history uses linear radiance before exposure.
 
 ## Experimental near light + temporal ReSTIR
 
-`rt_direct_ris 1` (default) selects a separate graph (`rt_ris.meat`). Its residual
+`rt_restir 1` (default) selects a separate graph (`rt_restir.meat`). Its residual
 direct light uses LTC lobe spatial reconstruction and confidence-driven temporal
 radiance accumulation. There is no Heitz or SH direct-light denoising.
 Reservoir reprojection reuses the existing GI/reflection
-donor maps, including their swaps and duplicate-donor removal. `rt_direct_ris 0` restores the
+donor maps, including their swaps and duplicate-donor removal. `rt_restir 0` restores the
 original graph. Indirect lighting and volumetrics keep their existing paths.
 
 Each cluster has separate mandatory prefixes for point/spot and polygon lights.
@@ -126,7 +147,7 @@ rejecting cells wholly behind a polygon's emitting plane or a spot's forward
 hemisphere (for cones no wider than a hemisphere). It partitions only the GPU
 upload, preserving the CPU's static/dynamic list boundaries and the full tail.
 
-The split radius is `sqrt(area / rt_direct_ris_threshold)`. Polygon area is
+The split radius is `sqrt(area / rt_restir_light_threshold)`. Polygon area is
 the uploaded area; spherical/spot lights use their projected disk area
 `pi * emitter_radius^2`. This is a geometric threshold relative to the emitter's
 brightness, independent of intensity, material and exposure. The mandatory
@@ -153,32 +174,32 @@ highlight. Final lighting retains the material's original roughness.
 
 The graph executes six separate compute passes, in order:
 
-1. `direct_ris_reproject`: read diffuse/specular donors from the shared
+1. `restir_reproject`: read diffuse/specular donors from the shared
    `lc_path_reproject_shuffled` map, then repair the saved light ID
    using its center hash and adjacent IDs, and re-evaluate the selected target.
    Provisional confidence resets a reservoir when its brightness target changes
-   by more than `rt_direct_ris_confidence_ratio * previous_target` in either
+   by more than `rt_restir_confidence_ratio * previous_target` in either
    direction (default 0.3, allowing 0.7..1.3 times the previous brightness).
    Otherwise its full proposal count is retained. There is no continuous M
    damping or additional direct-specific depth/normal/cluster-membership test. Each lobe
-   independently restarts with probability `1 / rt_direct_ris_history` per update
+   independently restarts with probability `1 / rt_restir_history` per update
    (default `1/2000`). Changing this cvar changes the probability without forcing
    a history reset.
-2. `direct_ris_candidates`: stream `rt_direct_ris_candidates` stochastic light proposals (default 16) into each
+2. `restir_candidates`: stream `rt_restir_candidates` stochastic light proposals (default 16) into each
    reprojected reservoir, using mass `target / proposal_pdf`. Every proposal,
    including a zero-weight one, increments M. Normalize with `W=sum/(M*target)`.
-3. `direct_ris_shade`: evaluate mandatory lighting and shade the two selected
+3. `restir_shade`: evaluate mandatory lighting and shade the two selected
    residual lights with LTC and shadow rays. Matching selections share shading.
    Mandatory lighting is stored separately. Residual outputs contain the weighted
    unoccluded LTC lobe, the actual visibility-ray direction/distance and separate
    binary visibility, including blocked rays.
-4. `direct_ris_statistics`: compute current 3x3 luminance means and variances
+4. `restir_statistics`: compute current 3x3 luminance means and variances
    for diffuse/specular residual light, excluding mandatory lighting.
-5. `direct_ris_spatial`: reconstruct diffuse/specular lobes and confidence with
+5. `restir_spatial`: reconstruct diffuse/specular lobes and confidence with
    the same weights and normalization using the eight-tap rotated Poisson pattern.
-6. `direct_ris_temporal`: bilinearly reproject radiance history using the projected
+6. `restir_temporal`: bilinearly reproject radiance history using the projected
    direct-light 2x2 geometry-validated footprint and renormalize valid taps.
-   Use projected's adaptive history rule with a RIS limit of 256 frames, independently per
+   Use projected's adaptive history rule with a ReSTIR limit of 256 frames, independently per
    channel. Add current mandatory lighting only after temporal accumulation.
 
 Historical mass is `target_current * W_previous * M_previous`. There is **no
@@ -212,12 +233,12 @@ ReSTIR stages.
 
 ### Experimental direct LTC lobe reconstruction
 
-With `rt_direct_ris_spatial 1`, residual specular uses LTC for a white metal:
+With `rt_restir_spatial 1`, residual specular uses LTC for a white metal:
 F0=1, original material roughness, unchanged LTC transform/integral. Thus no
 source-material tint or angular Fresnel is baked into the lobe. Diffuse stores
 its existing geometric LTC integral without ltcDiffuseAmplitude. Both signals
 include the complementary near mask and reservoir W. Binary diffuse/specular
-visibility is stored separately in `temporal_direct_ris_visibility`, including occluded rays.
+visibility is stored separately in `temporal_restir_visibility`, including occluded rays.
 
 Reconstruction transfers the sampled endpoint to the receiving pixel. Specular
 uses reflection's roughness/distance screen radius, angular Phong spot footprint,
@@ -243,9 +264,9 @@ come from different emitters. Accepted zero-valued shadow samples and empty
 proposals remain in normalization. No extra visibility rays, SH conversion,
 or firefly rejection are added by this experiment.
 
-RIS shading confidence uses paired unshadowed LTC relighting. The shade pass
+ReSTIR shading confidence uses paired unshadowed LTC relighting. The shade pass
 stores physical diffuse/specular luminance for the selected emitters in
-`temporal_direct_ris_shading`, without reservoir W or visibility. Reprojection
+`temporal_restir_shading`, without reservoir W or visibility. Reprojection
 re-evaluates those same emitters using the previous material and normals,
 displaced previous position and current view, as in `PROJECTED_RELIGHT`.
 Probes use `lc_path_reproject_direct` before deduplication and permutation;
@@ -266,7 +287,7 @@ Spatial uses exactly the projected a-trous luminance/variance weight expression:
 `sigma = 3*sqrt(var_center + var_neighbor) + 0.02*max(mean_center, mean_neighbor) + 1e-4`,
 `w_luma = exp(-abs(mean_center - mean_neighbor)/sigma)`.
 This multiplies the existing spatial surface/lobe weights equally for radiance
-and confidence. Unlike projected's block gradient chain, RIS measures full-resolution
+and confidence. Unlike projected's block gradient chain, ReSTIR measures full-resolution
 geometry-weighted 3x3 raw residual statistics and uses this factor in its existing
 Poisson gather. No relighting pass, separate variance reset rule, temporal moments,
 history color clamp or new temporal brightness threshold is added.
@@ -282,37 +303,37 @@ Its old visibility is assumed unchanged; no second shadow ray is traced.
 Temporal reads the spatial result independently per channel without a threshold
 remap. Unlike projected, no separate gradient a-trous/dilation is used. The confidence image
 uses FP16 rather than UNORM8 to retain small luminance changes.
-`rt_direct_ris_temporal_reset_threshold` is bypassed. The exact projected accumulation formula is shared in
+`rt_restir_temporal_reset_threshold` is bypassed. The exact projected accumulation formula is shared in
 `direct_temporal_accumulation.glsl`: `age=min(previous_age,255)`,
 `weight=confidence*age/(1+age)`, `new_age=1/(1-weight)`.
 Confidence 0 therefore discards history immediately; partial spatial confidence
-shortens effective history. This 256-frame RIS radiance limit does not affect reservoir M
+shortens effective history. This 256-frame ReSTIR radiance limit does not affect reservoir M
 or its statistical 2000-update lifetime. Histories have frame/version stamps;
 invalid taps are rejected and remaining bilinear weights renormalized.
-`rt_direct_ris_temporal 0` or `rt_disable_reprojection 1` bypasses radiance history
+`rt_restir_temporal 0` or `rt_disable_reprojection 1` bypasses radiance history
 while preserving reservoir reuse. Disabling spatial also bypasses radiance history.
 
-`rt_direct_ris_spatial 0` restores the original material-shaded LTC RIS path;
+`rt_restir_spatial 0` restores the original material-shaded LTC ReSTIR path;
 near and residual are combined before half-float storage, as before. This bypass
-allows comparison without changing reservoir selection/history. Non-RIS graph
+allows comparison without changing reservoir selection/history. Non-ReSTIR graph
 variants keep their original shading and denoising.
 
 Controls (defaults):
 
-- `rt_direct_ris 1`: enabled by default; 0 restores the non-RIS graph.
-- `rt_direct_ris_candidates 16`: fresh proposals per update (integer 0..65535);
+- `rt_restir 1`: enabled by default; 0 restores the non-ReSTIR graph.
+- `rt_restir_candidates 16`: fresh proposals per update (integer 0..65535);
   0 retains history reuse without new light proposals.
-- `rt_direct_ris_temporal 1`: temporal residual radiance accumulation; 0 uses spatial only.
-- `rt_direct_ris_temporal_reset_threshold 0.5`: currently bypassed by paired LTC confidence.
-- `rt_direct_ris_spatial 1`: enable the experimental lobe gather; 0 bypasses it.
-- `rt_direct_ris_diffuse_radius 12`: diffuse Poisson radius in pixels; 0 uses center.
-- `rt_direct_ris_specular_radius_scale 1`: multiplier on reflection's computed
+- `rt_restir_temporal 1`: temporal residual radiance accumulation; 0 uses spatial only.
+- `rt_restir_temporal_reset_threshold 0.5`: currently bypassed by paired LTC confidence.
+- `rt_restir_spatial 1`: enable the experimental lobe gather; 0 bypasses it.
+- `rt_restir_diffuse_radius 12`: diffuse Poisson radius in pixels; 0 uses center.
+- `rt_restir_specular_radius_scale 1`: multiplier on reflection's computed
   specular radius; 0 uses center.
-- `rt_direct_ris_threshold 0.25`: smaller values enlarge the mandatory radius.
-- `rt_direct_ris_roughness 0.35`: minimum selection roughness, not final roughness.
-- `rt_direct_ris_confidence_ratio 0.3`: allowed relative brightness deviation
+- `rt_restir_light_threshold 0.25`: smaller values enlarge the mandatory radius.
+- `rt_restir_roughness 0.35`: minimum selection roughness, not final roughness.
+- `rt_restir_confidence_ratio 0.3`: allowed relative brightness deviation
   from the previous target; 0.3 means +/-30%, including the boundary.
-- `rt_direct_ris_history 2000`: mean lifetime in reservoir updates. Fractional
+- `rt_restir_history 2000`: mean lifetime in reservoir updates. Fractional
   values are accepted; values below 1 use 1 (restart every update). No hard cap
   on age or M is applied.
 
@@ -377,10 +398,10 @@ The primary transparency signal is composited without temporal history.
 
 ## Experimental packed fast spatial reconstruction
 
-`rt_spatial_reconstruction_fast 1` selects separate eight-tap gathers
-for RIS diffuse, RIS specular and reflection. Diffuse uses
-`rt_direct_ris_diffuse_radius` (default 12); specular and reflection use
-`rt_spatial_reconstruction_fast_radius` (default 4). Set the fast switch to 0 to use the previous gathers.
+`rt_restir_spatial_fast 1` selects separate eight-tap gathers
+for ReSTIR diffuse, ReSTIR specular and reflection. Diffuse uses
+`rt_restir_diffuse_radius` (default 12); specular and reflection use
+`rt_restir_spatial_fast_radius` (default 4). Set the fast switch to 0 to use the previous gathers.
 Each channel has its own prepare pass and packed RGBA32UI image (16 bytes per
 pixel) plus RGBA16F radiance. There is no group-shared cache or group barrier.
 Inter-pass resource synchronization is handled by the graph as usual.
@@ -390,42 +411,42 @@ oct8 sample direction, five-bit roughness saturated at 0.5, binary confidence,
 validity, eight-bit log source response, oct8 reflection vector and six-bit angular
 cone width. Log response is log2(1+x)/16 quantized to 255 levels, covering 0..65535.
 The fourth word retains full ray length for reflection temporal compatibility.
-Radiance stays separate. RIS prepare applies visibility before storing radiance;
+Radiance stays separate. ReSTIR prepare applies visibility before storing radiance;
 there are no light IDs or separate shadow visibility reconstruction in fast mode.
 
 The gather uses the saved direction without endpoint/position correction. Fresnel
 is applied at the receiver. Reflection uses the incident radiance from
 reflection_reuse_base, forming an experimental white Phong lobe during preparation.
-RIS keeps white LTC lobes. This intentionally approximates the previous filter.
-Depth/normal/roughness gates use packed values; RIS retains the rational variance
+ReSTIR keeps white LTC lobes. This intentionally approximates the previous filter.
+Depth/normal/roughness gates use packed values; ReSTIR retains the rational variance
 weight and filters confidence with the same weights as radiance. Material values
 are read only at the receiver. Changing fast mode resets temporal histories.
 
 Fast firefly rejection uses an upper-only mean + sigma*standard-deviation clamp.
-`rt_spatial_fast_firefly_sigma 1` is the default; smaller values are stricter,
+`rt_restir_spatial_fast_firefly_sigma 1` is the default; smaller values are stricter,
 and 0 clamps to the outer-ring mean. The radius-4 ring excludes the central 3x3
 and uses the existing packed gates. RGB is uniformly scaled and alpha preserved.
 Rejection runs only after prepare, before spatial reconstruction.
 Spatial output feeds temporal directly; no post-spatial firefly or a-trous passes are added.
 
-## Direct RIS permutation sampling
+## ReSTIR permutation sampling
 
-After `lc_path_shuffle` resolves duplicate donors, `direct_ris_rotate_donors`
-creates a separate direct-RIS donor map.
+After `lc_path_shuffle` resolves duplicate donors, `restir_rotate_donors`
+creates a separate direct-ReSTIR donor map.
 `RTXDI_ApplyPermutationSampling`, it adds a frame-uniform 2D offset in 0..3,
 XORs both previous-frame pixel coordinates with 3, then subtracts the offset.
 Invalid input donors remain invalid; pairs crossing viewport edges stay fixed.
 Diffuse is permuted without a normal test. Specular only permutes pairs whose
 previous-frame shading normals satisfy the symmetric dot threshold in
-`direct_ris_permutation_config.glsl` (default 0.98). No position, depth, roughness,
+`restir_permutation_config.glsl` (default 0.98). No position, depth, roughness,
 light-target or reservoir-confidence gate is added here. The reservoir update
 continues to re-evaluate confidence as before. GI and reflection path reuse keep
 the original shuffled donor map. Saved UV and previous visibility are loaded
-from the newly selected direct-RIS donor, together with its reservoir.
+from the newly selected direct-ReSTIR donor, together with its reservoir.
 ## Fast post-spatial bilateral
 
-`rt_spatial_fast_bilateral 1` enables one 5x5 filter (kernel radius 2) after each
-fast spatial gather: RIS diffuse, RIS specular and reflection. Set 0 to pass through.
+`rt_restir_spatial_fast_bilateral 1` enables one 5x5 filter (kernel radius 2) after each
+fast spatial gather: ReSTIR diffuse, ReSTIR specular and reflection. Set 0 to pass through.
 All 25 footprint samples have equal spatial weight; there are no Gaussian weights,
 exp/pow gates or dilated a-trous steps. Surface gates read the existing packed
 uint data: depth, oct8 shading normal and, for specular, five-bit roughness.
@@ -433,30 +454,30 @@ Parameters are in `spatial_fast_bilateral_config.glsl`: normal dot cutoff 0.98,
 relative view-depth cutoff 1%, roughness fade 0.02..0.10. Specular/reflection also
 use a linear albedo RGB Euclidean-distance gate with cutoff 0.2, reading the
 already compact RGBA8 base_color_a image. Diffuse has no roughness/albedo gate.
-RIS confidence is normalized with the same weights as RGB; reflection alpha keeps
+ReSTIR confidence is normalized with the same weights as RGB; reflection alpha keeps
 the center hit length. The result feeds existing temporal passes. Reference and
 projected spatial paths are unchanged. Firefly suppression stays before spatial.
 
 Fast denoising order is prepare -> firefly -> reconstruction -> temporal ->
 bilateral -> composition. Temporal consumes reconstruction confidence directly.
 Radiance histories retain temporal output before bilateral to avoid recursively
-feeding spatial blur into temporal accumulation. RIS bilateral filters residual
+feeding spatial blur into temporal accumulation. ReSTIR bilateral filters residual
 radiance, then adds current mandatory light. Reflection bilateral feeds composition;
 its temporal metadata alpha is preserved. Reference/non-fast paths are unchanged.
 
 ## Stable spatial sampling controls
 
 `rt_restir_permutation 0` (default) bypasses XOR-3 in the donor-map rotation
-shader for both direct RIS channels, copying the shuffled/deduplicated map.
+shader for both ReSTIR channels, copying the shuffled/deduplicated map.
 Set 1 to restore permutation. GI/reflection path donor maps are unchanged.
 
-`rt_spatial_poisson_temporal 1` (default) uses the frame random seed for rotation.
+`rt_restir_poisson_temporal 1` (default) uses the frame random seed for rotation.
 Set 0 to use only pixel coordinates and the fixed Poisson stream tag: angles
 differ between pixels but remain stable across frames. This applies to
-fast gathers and reference RIS/reflection spatial gathers. It does not change
+fast gathers and reference ReSTIR/reflection spatial gathers. It does not change
 reservoir candidate RNG, normal-encoding dither, or the deduplication pass.
 
-Fast RIS spatial confidence uses radiance-weighted normalization. Prepare stores
+Fast ReSTIR spatial confidence uses radiance-weighted normalization. Prepare stores
 unoccluded luminance after the source material response in color alpha; RGB stays
 visibility-multiplied. Firefly suppression scales alpha together with visible RGB,
 but blocked samples retain unoccluded importance. The gather sums confidence times
@@ -467,18 +488,18 @@ weighted this way together. Source-material luminance is a prepared approximatio
 of receiver contribution; the existing lobe transfer gain is included during gather.
 Reference spatial reconstruction and reflection confidence behavior are unchanged.
 
-## Mandatory direct lighting in the RIS graph
+## Mandatory direct lighting in the ReSTIR graph
 
 Mandatory light now uses the original direct-light passes and their full existing
 Heitz or projected denoising chain. The primary direct samplers apply the shared
-`direct_light_radius.glsl` near mask to each light's intensity only in RIS mode.
+`direct_light_radius.glsl` near mask to each light's intensity only in ReSTIR mode.
 Heitz analytic, shadowed and unshadowed signals therefore share the same mask;
 projected initial shading and relighting use the same mask automatically.
-With RIS, rt_projected_sampling=1 selects projected; other values select Heitz.
-Non-RIS graph selection retains its existing semantics. The RIS graph includes
+With ReSTIR, rt_projected_sampling=1 selects projected; other values select Heitz.
+Non-ReSTIR graph selection retains its existing semantics. The ReSTIR graph includes
 both original chains; the existing renderer flag skips the inactive chain.
-`direct_ris_near_resolve` selects the denoised mandatory signal for composition.
-The duplicate mandatory shading implementation has been removed from direct RIS.
+`restir_near_resolve` selects the denoised mandatory signal for composition.
+The duplicate mandatory shading implementation has been removed from ReSTIR.
 Candidate target and final residual LTC shading both retain 1-nearMask, using the
 same shared radius formula. Sun and full_direct lights remain entirely mandatory.
 Earlier descriptions of an unfiltered mandatory signal or a near sampler inside
