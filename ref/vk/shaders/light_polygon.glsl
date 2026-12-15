@@ -253,8 +253,14 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
 
 	PolygonLight poly = lights.m.polygons[selected];
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
-    if((ubo.ubo.renderer_flags&RENDERER_FLAG_RESTIR)!=0u)
-        poly.emissive*=directPolygonRadius(poly,P);
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_RESTIR) != 0u) {
+        float mask = directPolygonRadius(poly, P);
+
+        if (mask <= 0.0) {
+            return;
+        }
+        poly.emissive *= mask;
+    }
 #endif
 	const SampleContext ctx = buildSampleContext(P, N, view_dir);
 
@@ -292,7 +298,12 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
         PolygonLight poly = lights.m.polygons[index];
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
         if ((ubo.ubo.renderer_flags & RENDERER_FLAG_RESTIR) != 0u) {
-            poly.emissive *= directPolygonRadius(poly, P);
+            float mask = directPolygonRadius(poly, P);
+
+            if (mask <= 0.0) {
+                continue;
+            }
+            poly.emissive *= mask;
         }
 #endif
 
@@ -371,7 +382,12 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
         PolygonLight poly = lights.m.polygons[index];
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
         if ((ubo.ubo.renderer_flags & RENDERER_FLAG_RESTIR) != 0u) {
-            poly.emissive *= directPolygonRadius(poly, P);
+            float mask = directPolygonRadius(poly, P);
+
+            if (mask <= 0.0) {
+                continue;
+            }
+            poly.emissive *= mask;
         }
 #endif
 
@@ -404,8 +420,14 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
 #if 0
 	PolygonLight poly = lights.m.polygons[selected - 1];
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
-    if((ubo.ubo.renderer_flags&RENDERER_FLAG_RESTIR)!=0u)
-        poly.emissive*=directPolygonRadius(poly,P);
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_RESTIR) != 0u) {
+        float mask = directPolygonRadius(poly, P);
+
+        if (mask <= 0.0) {
+            return;
+        }
+        poly.emissive *= mask;
+    }
 #endif
 	const vec3 emissive = poly.emissive;
 	vec3 poly_diffuse = vec3(0.), poly_specular = vec3(0.);
@@ -418,7 +440,12 @@ void sampleEmissiveSurfaces(vec3 P, vec3 N, vec3 view_dir, MaterialProperties ma
     PolygonLight poly = lights.m.polygons[selected - 1];
 #ifdef DIRECT_PRIMARY_RADIUS_SPLIT
     if ((ubo.ubo.renderer_flags & RENDERER_FLAG_RESTIR) != 0u) {
-        poly.emissive *= directPolygonRadius(poly, P);
+        float mask = directPolygonRadius(poly, P);
+
+        if (mask <= 0.0) {
+            return;
+        }
+        poly.emissive *= mask;
     }
 #endif
 #ifdef PROJECTED
