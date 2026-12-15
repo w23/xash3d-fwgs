@@ -18,8 +18,7 @@ struct LcDiffuseRay {
     bool water_exit;
 };
 
-LcDiffuseRay lcTraceDiffuseRay(rayQueryEXT query, vec3 origin, vec3 direction, float interface_sample)
-{
+LcDiffuseRay lcTraceDiffuseRay(rayQueryEXT query, vec3 origin, vec3 direction, float interface_sample) {
     LcDiffuseRay ray = LcDiffuseRay(direction, 0.0, 0.0, vec4(0, 0, 0, 1), false, false, 0.0, vec3(0), vec3(0), false);
 
     for (int segment = 0; segment < 2; ++segment) {
@@ -28,20 +27,25 @@ LcDiffuseRay lcTraceDiffuseRay(rayQueryEXT query, vec3 origin, vec3 direction, f
         float distance = hit ? rayQueryGetIntersectionTEXT(query, true) : LC_TRACE_DISTANCE;
         // Exiting: the first segment lies in water. Entering: the continued
         // segment lies in water. Do not attenuate distance travelled in air.
-        if (segment == 1 && ray.crossed_water)
+        if (segment == 1 && ray.crossed_water) {
             ray.water_distance = ray.water_exit ? ray.first_distance : distance;
+        }
         vec4 blend = traceBounceBlending(origin, ray.direction, distance);
+
         ray.blending.rgb += ray.blending.a * blend.rgb;
         ray.blending.a *= blend.a;
-        if (segment != 0 || !hit)
+        if (segment != 0 || !hit) {
             break;
+        }
 
         ray.first_distance = distance;
         uint index = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(query, true) +
-            rayQueryGetIntersectionGeometryIndexEXT(query, true));
+                          rayQueryGetIntersectionGeometryIndexEXT(query, true));
         Material material = getKusok(index).material;
-        if ((material.surface_flags & SURFACE_FLAG_LIQUID) == 0u)
+
+        if ((material.surface_flags & SURFACE_FLAG_LIQUID) == 0u) {
             break;
+        }
 
         Geometry surface = readHitGeometry(query, 0.0, rayQueryGetIntersectionBarycentricsEXT(query, true));
         vec3 N = surface.normal_geometry;

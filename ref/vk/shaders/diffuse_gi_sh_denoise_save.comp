@@ -4,7 +4,6 @@
 #define FIX_NAN(COLOR) (any(isnan(COLOR)) ? vec4(0.) : COLOR)
 #include "spherical_harmonics.glsl"
 
-
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D out_indirect_diffuse_denoised_by_sh;
@@ -24,33 +23,34 @@ layout(set = 0, binding = 9, rgba16f) uniform readonly image2D temporal_gi_sh2;
 layout(set = 0, binding = 7) uniform UBO { UniformBuffer ubo; } ubo;
 
 void readNormals(ivec2 uv, out vec3 geometry_normal, out vec3 shading_normal) {
-	const vec4 n = FIX_NAN(imageLoad(normals_gs, uv));
-	geometry_normal = normalDecode(n.xy);
-	shading_normal = normalDecode(n.zw);
+    const vec4 n = FIX_NAN(imageLoad(normals_gs, uv));
+
+    geometry_normal = normalDecode(n.xy);
+    shading_normal = normalDecode(n.zw);
 }
 
-
 void main() {
-	ivec2 res = ubo.ubo.res;
-	ivec2 pix = ivec2(gl_GlobalInvocationID);
+    ivec2 res = ubo.ubo.res;
+    ivec2 pix = ivec2(gl_GlobalInvocationID);
 
-	if (any(greaterThanEqual(pix, res))) {
-		return;
-	}
+    if (any(greaterThanEqual(pix, res))) {
+        return;
+    }
 
-	if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DENOISE_GI_BY_SH) == 0) {
-		ivec2 bounce_res = res / 2;
-		vec4 diffuse = all(greaterThan(bounce_res, ivec2(0)))
-			? imageLoad(firefly_filtered_diffuse, min(pix / 2, bounce_res - 1)) : vec4(0.0);
-		imageStore(out_indirect_diffuse_denoised_by_sh, pix, diffuse);
-		return;
-	}
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DENOISE_GI_BY_SH) == 0) {
+        vec4 diffuse = imageLoad(firefly_filtered_diffuse, pix);
 
-	vec3 geometry_normal, shading_normal;
-	readNormals(pix, geometry_normal, shading_normal);
+        imageStore(out_indirect_diffuse_denoised_by_sh, pix, diffuse);
+        return;
+    }
 
-	// global illumination re-light
-	SH low_freq;
+    vec3 geometry_normal, shading_normal;
+
+    readNormals(pix, geometry_normal, shading_normal);
+
+    // global illumination re-light
+    SH low_freq;
+
     if ((ubo.ubo.renderer_flags & RENDERER_FLAG_GI_SH_BLUR) != 0u) {
         low_freq.shY = FIX_NAN(imageLoad(sh1_pong, pix));
         low_freq.CoCg = FIX_NAN(imageLoad(sh2_pong, pix)).xy;
@@ -59,7 +59,7 @@ void main() {
         low_freq.CoCg = FIX_NAN(imageLoad(temporal_gi_sh2, pix)).xy;
     }
 
-	const vec3 diffuse_gi = project_SH_irradiance(low_freq, shading_normal);
+    const vec3 diffuse_gi = project_SH_irradiance(low_freq, shading_normal);
 
-	imageStore(out_indirect_diffuse_denoised_by_sh, pix, vec4(diffuse_gi, 0.));
+    imageStore(out_indirect_diffuse_denoised_by_sh, pix, vec4(diffuse_gi, 0.));
 }

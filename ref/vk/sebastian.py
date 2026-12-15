@@ -111,11 +111,13 @@ class ImageFormat:
     VK_FORMAT_R8G8B8A8_UNORM = 37
     VK_FORMAT_R16G16B16A16_SFLOAT = 97
     VK_FORMAT_R32_SFLOAT = 100
+    VK_FORMAT_R32G32B32A32_UINT = 107
     VK_FORMAT_R32G32B32A32_SFLOAT = 109
 
     __map = {
         'Unknown': VK_FORMAT_UNDEFINED,
         'Rgba32f' : VK_FORMAT_R32G32B32A32_SFLOAT,
+        'Rgba32ui' : VK_FORMAT_R32G32B32A32_UINT,
         'Rgba16f' : VK_FORMAT_R16G16B16A16_SFLOAT,
         'R32f' : VK_FORMAT_R32_SFLOAT,
         'Rgba8' : VK_FORMAT_R8G8B8A8_UNORM,
@@ -753,7 +755,10 @@ def loadPipelines():
 	variant = args.variant or next(iter(variants), None)
 	aliases = variants[variant].get('aliases', {}) if variant is not None else {}
 	for k, v in pipelines_desc.items():
-		if v.get('template') or (variant is not None and v.get('bypass') == variant):
+		bypass = v.get('bypass', [])
+		if isinstance(bypass, str):
+			bypass = [bypass]
+		if v.get('template') or (variant is not None and variant in bypass):
 			continue
 		pipeline = parsePipeline(pipelines_desc, k, v)
 		if 'dispatch' in v:

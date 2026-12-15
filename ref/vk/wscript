@@ -146,6 +146,7 @@ def build(bld):
 	bld(
 		source = glsl_source,
 		features = 'glsl',
+		glslcflags = '-O',
 		# includes = 'shaders/', # write your includes here
 		# defines = 'TEST', # write your C preprocessor defines here
 		install_path = bld.env.LIBDIR + '/valve' # FIXME TEMPORARY!!!!
@@ -154,13 +155,13 @@ def build(bld):
 	bld(
 		source = rtx_glsl_source,
 		features = 'glsl',
-		glslcflags = '--target-env=vulkan1.2'
+		glslcflags = '--target-env=vulkan1.2 -O'
 	)
 
 	bld(
 		source = meatpipes,
 		features = 'sebastian',
-		meatpipe_variants = [('heitz', ''), ('projected', '_projected')],
+		meatpipe_variants = [('heitz', ''), ('projected', '_projected'), ('restir', '_restir')],
 		install_path = bld.env.LIBDIR + '/valve'
 	)
 	#print(things.tasks())

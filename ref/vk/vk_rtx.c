@@ -54,6 +54,7 @@ static struct {
 	struct vk_meatpipe_s *meatpipe;
 	rt_resource_t *meatpipe_out;
 	qboolean projected_sampling, requested_projected_sampling;
+	qboolean restir, requested_restir;
 
 	matrix4x4 prev_proj, prev_view;
 	matrix4x4 prev_inv_proj, prev_inv_view;
@@ -290,6 +291,24 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 	// Keep clamp bounds positive and ordered, including for invalid cvar input.
 	ret.auto_exposure_min = bound(1.f / 16777216.f, rt_auto_exposure_min->value, 16777216.f);
 	ret.auto_exposure_max = bound(ret.auto_exposure_min, rt_auto_exposure_max->value, 16777216.f);
+	ret.restir[0] = RT_LightsNearThreshold();
+	ret.restir[1] = volumeCvar(rt_restir_roughness, 0.35f, 0.05f, 1.f);
+	ret.restir[2] = volumeCvar(rt_restir_confidence_ratio, 0.3f, 0.f, 1000000.f);
+	ret.restir[3] = rt_projected_sampling->value == 1.f ? 1.f : 2.f;
+	const float direct_history = rt_restir_history->value;
+	ret.restir_restart_probability = isfinite(direct_history) ? 1.f / Q_max(direct_history, 1.f) : 1.f / 2000.f;
+	ret.spatial_fast = CVAR_TO_BOOL(rt_restir_spatial_fast);
+	ret.spatial_sampling_flags = (CVAR_TO_BOOL(rt_restir_permutation) ? 1u : 0u) |
+		(CVAR_TO_BOOL(rt_restir_poisson_temporal) ? 2u : 0u);
+	ret.spatial_fast_bilateral = CVAR_TO_BOOL(rt_restir_spatial_fast_bilateral);
+	ret.spatial_fast_firefly_sigma = volumeCvar(rt_restir_spatial_fast_firefly_sigma, 1.f, 0.f, 16.f);
+	ret.spatial_fast_radius = volumeCvar(rt_restir_spatial_fast_radius, 4.f, 0.f, 1024.f);
+	ret.restir_spatial = CVAR_TO_BOOL(rt_restir_spatial);
+	ret.restir_temporal = CVAR_TO_BOOL(rt_restir_temporal);
+	ret.restir_temporal_reset_threshold = volumeCvar(rt_restir_temporal_reset_threshold, 0.7f, 0.f, 1.f);
+	ret.restir_candidates = (uint32_t)volumeCvar(rt_restir_candidates, 16.f, 0.f, 65535.f);
+	ret.restir_diffuse_radius = volumeCvar(rt_restir_diffuse_radius, 12.f, 0.f, 1024.f);
+	ret.restir_specular_radius_scale = volumeCvar(rt_restir_specular_radius_scale, 1.f, 0.f, 64.f);
 
 	if (g_rtx.uniform.current.res[0] != frame_width || g_rtx.uniform.current.res[1] != frame_height)
 		g_rtx.discontinuity = true;
@@ -298,6 +317,7 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 	cvar_t *const temporal_settings[] = {vk_gi_sh_blur, rt_gi_sh_temporal,
 		rt_gi_poisson, rt_denoise_gi_by_sh, rt_separated_reflection, rt_disable_reprojection,
 		rt_disable_gi, rt_spatial_reconstruction, rt_bounces, rt_projected_sampling,
+		rt_restir_permutation, rt_restir_poisson_temporal, rt_restir_spatial_fast_bilateral, rt_restir_spatial_fast_firefly_sigma, rt_restir_spatial_fast, rt_restir, rt_restir_light_threshold, rt_restir_roughness,
 		rt_water_volumetric, rt_fog_volume_test, rt_fog_volume_density, rt_volumetric_divisor,
 		rt_fog_volume_color, rt_fog_volume_radius, rt_fog_volume_anisotropy, rt_fog_volume_fade,
 		rt_volumetric_steps, rt_volumetric_light_samples, rt_volumetric_history,
@@ -375,7 +395,8 @@ static struct UniformBuffer prepareUniformBuffer( const vk_ray_frame_render_args
 						  SET_RENDERER_FLAG(vk_gi_sh_blur, RENDERER_FLAG_GI_SH_BLUR) |
 						  SET_RENDERER_FLAG(rt_gi_sh_temporal, RENDERER_FLAG_GI_SH_TEMPORAL) |
 						  SET_RENDERER_FLAG(rt_disable_reprojection, RENDERER_FLAG_DISABLE_REPROJECTION) |
-						  (g_rtx.projected_sampling ? RENDERER_FLAG_PROJECTED_SAMPLING : 0) |
+						  ((g_rtx.restir ? rt_projected_sampling->value == 1.f : g_rtx.projected_sampling) ? RENDERER_FLAG_PROJECTED_SAMPLING : 0) |
+						  (g_rtx.restir ? RENDERER_FLAG_RESTIR : 0) |
 						  RENDERER_FLAG_FIREFLY_REJECTION;
 #undef SET_RENDERER_FLAG
 
@@ -429,8 +450,10 @@ static void destroyMeatpipe(void) {
 
 static qboolean reloadMeatpipe(void) {
 	const qboolean projected = CVAR_TO_BOOL(rt_projected_sampling);
+	const qboolean restir = CVAR_TO_BOOL(rt_restir);
 	g_rtx.requested_projected_sampling = projected;
-	struct vk_meatpipe_s *const newpipe = R_VkMeatpipeCreateFromFile(projected ? "rt_projected.meat" : "rt.meat");
+	g_rtx.requested_restir = restir;
+	struct vk_meatpipe_s *const newpipe = R_VkMeatpipeCreateFromFile(restir ? "rt_restir.meat" : projected ? "rt_projected.meat" : "rt.meat");
 	if (!newpipe)
 		return false;
 
@@ -441,6 +464,7 @@ static qboolean reloadMeatpipe(void) {
 
 	g_rtx.meatpipe = newpipe;
 	g_rtx.projected_sampling = projected;
+	g_rtx.restir = restir;
 	g_rtx.discontinuity = true;
 	g_rtx.lightcache_needs_init = true;
 	g_rtx.meatpipe_out = R_VkResourceFindByName("dest");
@@ -468,7 +492,8 @@ static void reloadOrResizeIfNeeded(const vk_ray_frame_render_args_t* args) {
 		need_resize = true;
 	}
 
-	if (g_rtx.reload_pipeline || g_rtx.requested_projected_sampling != CVAR_TO_BOOL(rt_projected_sampling)) {
+	if (g_rtx.reload_pipeline || g_rtx.requested_projected_sampling != CVAR_TO_BOOL(rt_projected_sampling) ||
+		g_rtx.requested_restir != CVAR_TO_BOOL(rt_restir)) {
 		WARN("Reloading RTX shaders/pipelines");
 		XVK_CHECK(vkDeviceWaitIdle(vk_core.device));
 

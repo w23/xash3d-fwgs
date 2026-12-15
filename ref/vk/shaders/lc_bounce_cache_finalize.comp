@@ -31,8 +31,7 @@ layout(set = 0, binding = 19, rgba16f) uniform writeonly image2D out_lc_bounce_h
 layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_lc_bounce_history_sh2;
 #endif
 
-void updatePixel(ivec2 pix)
-{
+void updatePixel(ivec2 pix) {
     vec4 bounce = imageLoad(lc_bounce_b_sh2, pix);
     SH indirect = SH(imageLoad(lc_bounce_b_sh1, pix), bounce.xy);
     SH lighting = SH(imageLoad(lc_direct_sh1, pix), imageLoad(lc_direct_sh2, pix).xy);
@@ -40,22 +39,28 @@ void updatePixel(ivec2 pix)
 #if LC_CACHE_BOUNCE_TEMPORAL || LC_CACHE_BOUNCE_REPROJECT_HITS
     bool valid = lightcacheValidPixel(pix) && !lightcacheUpdateDisabled();
     float stamp = valid ? float((ubo.ubo.frame_counter & 65535u) + 1u) : 0.0;
+
     imageStore(out_lc_bounce_history_stamp, pix, vec4(stamp));
 #endif
 
 #if LC_CACHE_BOUNCE_TEMPORAL
     float direct_luma = 0.0;
+
     if (valid) {
         vec3 position, normal;
+
         lightcacheSurface(lightcacheIndex(pix), position, normal);
         vec3 direct = project_SH_irradiance(lighting, normal) / 6.28318530718;
+
         direct_luma = min(dot(direct, vec3(0.2126, 0.7152, 0.0722)), 65504.0);
         float previous_stamp = imageLoad(prev_lc_bounce_history_stamp, pix).x;
+
         if (lcCacheBounceHistoryValid(previous_stamp)) {
             vec4 previous = imageLoad(prev_lc_bounce_history_sh2, pix);
             float confidence = directHistoryConfidence(direct_luma, previous.z);
             float history_weight = (1.0 - LC_CACHE_BOUNCE_CURRENT_WEIGHT) * confidence;
             SH history = SH(imageLoad(prev_lc_bounce_history_sh1, pix), previous.xy);
+
             indirect = mix_SH(indirect, history, history_weight);
         }
     }

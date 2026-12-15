@@ -1,0 +1,7 @@
+#version 460
+#define FAST_KIND 0
+#define FAST_PACK_IN restir_diffuse_fast_packed
+#define BILATERAL_INPUT temporal_restir_radiance_diffuse
+#define BILATERAL_OUTPUT out_restir_direct_diffuse
+#define BILATERAL_NEAR restir_near_diffuse
+#include "spatial_fast_bilateral.glsl"

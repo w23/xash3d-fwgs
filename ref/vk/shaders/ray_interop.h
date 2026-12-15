@@ -164,7 +164,8 @@ struct PointLight {
 
 	// TODO move to either dedicated array, or section of array (by-index type delimiter)
 	uint environment; // Is directional-only environment light
-	PAD(3)
+	uint full_direct; // Flashlights bypass the local-light reservoir.
+	PAD(2)
 };
 
 struct PolygonLight {
@@ -193,6 +194,8 @@ struct LightsMetadata {
 struct LightCluster {
 	uint8_t num_point_lights;
 	uint8_t num_polygons;
+	uint8_t num_near_point_lights;
+	uint8_t num_near_polygons;
 	uint8_t point_lights[MAX_VISIBLE_POINT_LIGHTS];
 	uint8_t polygons[MAX_VISIBLE_SURFACE_LIGHTS];
 };
@@ -244,6 +247,7 @@ struct LightCluster {
 #define RENDERER_FLAG_GI_SH_TEMPORAL (1<<11)
 #define RENDERER_FLAG_DISABLE_REPROJECTION (1<<12)
 #define RENDERER_FLAG_PROJECTED_SAMPLING (1<<13)
+#define RENDERER_FLAG_RESTIR (1<<14)
 
 struct UniformBuffer {
 	mat4 inv_proj, inv_view;
@@ -284,6 +288,19 @@ struct UniformBuffer {
 	float volumetric_distance;
 	float water_volume_cone;
 	STRUCT FogVolume fog_volumes[MAX_FOG_VOLUMES];
+	vec4 restir; // Geometric threshold, target roughness floor, confidence ratio, near sampler (1=projected).
+	float restir_restart_probability;
+	uint restir_spatial;
+	float restir_diffuse_radius;
+	float restir_specular_radius_scale;
+	uint restir_temporal;
+	uint restir_candidates;
+	float restir_temporal_reset_threshold;
+	uint spatial_fast;
+	float spatial_fast_radius;
+	float spatial_fast_firefly_sigma;
+	uint spatial_fast_bilateral;
+	uint spatial_sampling_flags; // bit 0: donor permutation, bit 1: temporal Poisson rotation.
 
 };
 

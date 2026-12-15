@@ -1,0 +1,7 @@
+#version 460
+#define FAST_KIND 1
+#define FAST_PACK_IN restir_specular_fast_packed
+#define BILATERAL_INPUT temporal_restir_radiance_specular
+#define BILATERAL_OUTPUT out_restir_direct_specular
+#define BILATERAL_NEAR restir_near_specular
+#include "spatial_fast_bilateral.glsl"

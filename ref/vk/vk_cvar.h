@@ -54,6 +54,23 @@ void VK_LoadCvarsAfterInit( void );
 	X(rt_gi_poisson) \
 	X(rt_disable_reprojection) \
 	X(rt_projected_sampling) \
+	X(rt_restir) \
+	X(rt_restir_light_threshold) \
+	X(rt_restir_roughness) \
+	X(rt_restir_confidence_ratio) \
+	X(rt_restir_history) \
+	X(rt_restir_spatial) \
+	X(rt_restir_spatial_fast) \
+	X(rt_restir_spatial_fast_firefly_sigma) \
+	X(rt_restir_spatial_fast_bilateral) \
+	X(rt_restir_permutation) \
+	X(rt_restir_poisson_temporal) \
+	X(rt_restir_spatial_fast_radius) \
+	X(rt_restir_temporal) \
+	X(rt_restir_temporal_reset_threshold) \
+	X(rt_restir_candidates) \
+	X(rt_restir_diffuse_radius) \
+	X(rt_restir_specular_radius_scale) \
 
 #define EXTERN_CVAR(cvar) extern cvar_t *cvar;
 DECLARE_CVAR(EXTERN_CVAR)

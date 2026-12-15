@@ -7,6 +7,9 @@ const float shadow_offset_fudge = .1;
 
 #include "brdf.glsl"
 #include "light_common.glsl"
+#ifdef DIRECT_PRIMARY_RADIUS_SPLIT
+#include "direct_light_radius.glsl"
+#endif
 
 #ifndef LIGHT_POLYGON_ANALYTIC
 #define LIGHT_POLYGON_ANALYTIC 1
@@ -47,13 +50,28 @@ void computePointLights(vec3 P, vec3 N, uint cluster_index, vec3 view_dir, Mater
 #endif
 
 #if LIGHT_POINT_ANALYTIC
-		accumulatePointLightLtc(lights.m.point_lights[i], P, N, view_dir, material, diffuse, specular);
+        PointLight sampled_light=lights.m.point_lights[i];
+#ifdef DIRECT_PRIMARY_RADIUS_SPLIT
+        if((ubo.ubo.renderer_flags&RENDERER_FLAG_RESTIR)!=0u) {
+            float mask=directPointRadius(sampled_light,P);
+            if(mask<=0.0) continue;
+            sampled_light.color_stopdot.rgb*=mask;
+        }
+#endif
+        accumulatePointLightLtc(sampled_light, P, N, view_dir, material, diffuse, specular);
 #else
 		const vec3 spotlight_dir = lights.m.point_lights[i].dir_stopdot2.xyz;
 		const bool is_environment = (lights.m.point_lights[i].environment != 0);
 
 		vec3 light_dir;
-		vec3 color = lights.m.point_lights[i].color_stopdot.rgb;
+        vec3 color = lights.m.point_lights[i].color_stopdot.rgb;
+#ifdef DIRECT_PRIMARY_RADIUS_SPLIT
+        if((ubo.ubo.renderer_flags&RENDERER_FLAG_RESTIR)!=0u) {
+            float mask=directPointRadius(lights.m.point_lights[i],P);
+            if(mask<=0.0) continue;
+            color*=mask;
+        }
+#endif
 		float light_dist = 0.;
 		float one_over_pdf = 1.;
 		if (is_environment) {
