@@ -24,7 +24,9 @@ layout(set = 0, binding = 19, rgba32f) uniform readonly image2D temporal_volume_
 #include "volumetric_medium.glsl"
 
 vec3 readVolume(ivec2 pixel) {
-    if (!volumeEnabled()) return vec3(0);
+    if (!volumeEnabled()) {
+        return vec3(0);
+    }
     ivec2 size = volumeResolution();
     vec2 p = (vec2(pixel) + 0.5) / float(ubo.ubo.volumetric_divisor) - 0.5;
     ivec2 base = ivec2(floor(p));
@@ -32,12 +34,16 @@ vec3 readVolume(ivec2 pixel) {
     vec4 guide = imageLoad(volume_guide, pixel);
     vec3 result = vec3(0);
     float sum = 0.0;
-    for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
-        ivec2 tap = clamp(base + ivec2(x,y), ivec2(0), size-1);
-        float w = (x == 0 ? 1.0-f.x : f.x) * (y == 0 ? 1.0-f.y : f.y);
-        w *= volumeGuideWeight(guide, imageLoad(temporal_volume_guide, tap));
-        result += imageLoad(volume_filtered, tap).rgb * w;
-        sum += w;
+
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            ivec2 tap = clamp(base + ivec2(x, y), ivec2(0), size - 1);
+            float w = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);
+
+            w *= volumeGuideWeight(guide, imageLoad(temporal_volume_guide, tap));
+            result += imageLoad(volume_filtered, tap).rgb * w;
+            sum += w;
+        }
     }
     // No matching optical path means a disocclusion/thin edge. Never borrow fog
     // through an opaque foreground or across a different water volume.
@@ -58,14 +64,17 @@ void storeExposureTemporalData(ivec2 pix, vec4 value) {
 void main() {
     const ivec2 res = ubo.ubo.res;
     const ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(pix, res))) return;
+
+    if (any(greaterThanEqual(pix, res))) {
+        return;
+    }
 
     const uint mode = ubo.ubo.debug_display_only;
     const vec4 opaque = imageLoad(opaque_lighting, pix);
+
     if (lightingRawDebugView(mode) || lightingLobeDebugView(mode)) {
         imageStore(out_bloom_a, pix, vec4(0.0));
-        imageStore(out_hdr_composed, pix,
-            lightingRawDebugView(mode) ? opaque : vec4(LINEARtoSRGB(opaque.rgb), 0.0));
+        imageStore(out_hdr_composed, pix, lightingRawDebugView(mode) ? opaque : vec4(LINEARtoSRGB(opaque.rgb), 0.0));
         return;
     }
 
@@ -73,6 +82,7 @@ void main() {
     const vec4 foreground = imageLoad(translucency, pix);
     const float transmission = 1.0 - foreground.a;
     const vec3 scattering = readVolume(pix);
+
     if (mode == DEBUG_DISPLAY_VOLUMETRIC) {
         imageStore(out_bloom_a, pix, vec4(0));
         imageStore(out_hdr_composed, pix, vec4(LINEARtoSRGB(scattering * readAutoExposure(res)), 0));
@@ -83,22 +93,25 @@ void main() {
     vec3 colour = (lighting + emission) * legacy.a;
 
     const float exposure = readAutoExposure(res);
+
     updateAutoExposureTemporalData(res, pix, colour);
     colour *= exposure;
 
     vec3 source = vec3(0.0);
+
     if (ubo.ubo.bloom_enabled != 0u && bloomDisplay(mode)) {
-        const float emission_weight = imageLoad(position_t, pix).w > 0.0
-            ? BLOOM_EMISSION_WEIGHT : BLOOM_SKY_WEIGHT;
-        source = bloomBrightPass(emission * legacy.a * exposure) * emission_weight
-            + bloomBrightPass(lighting * legacy.a * exposure) * BLOOM_LIGHTING_WEIGHT;
+        const float emission_weight = imageLoad(position_t, pix).w > 0.0 ? BLOOM_EMISSION_WEIGHT : BLOOM_SKY_WEIGHT;
+
+        source = bloomBrightPass(emission * legacy.a * exposure) * emission_weight +
+                 bloomBrightPass(lighting * legacy.a * exposure) * BLOOM_LIGHTING_WEIGHT;
     }
     imageStore(out_bloom_a, pix, vec4(min(source, vec3(65504.0)), 0.0));
 
-    if (mode == DEBUG_DISPLAY_BLOOM_SOURCE)
+    if (mode == DEBUG_DISPLAY_BLOOM_SOURCE) {
         colour = LINEARtoSRGB(source);
-    else if (!bloomDisplay(mode) || (mode == DEBUG_DISPLAY_DISABLED && ubo.ubo.bloom_enabled == 0u))
+    } else if (!bloomDisplay(mode) || (mode == DEBUG_DISPLAY_DISABLED && ubo.ubo.bloom_enabled == 0u)) {
         colour = LINEARtoSRGB(colour) + legacy.rgb;
+    }
 
     DEBUG_VALIDATE_RANGE_VEC3("postprocess.colour", colour, 0.0, 1e6);
     imageStore(out_hdr_composed, pix, vec4(colour, 0.0));

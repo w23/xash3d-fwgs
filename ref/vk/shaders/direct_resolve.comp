@@ -14,16 +14,20 @@ layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D out_direct_diffu
 layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D out_direct_specular;
 
 void main() {
-	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(pixel, ubo.ubo.res))) return;
-	vec3 diffuse, specular;
-	if ((ubo.ubo.renderer_flags & RENDERER_FLAG_PROJECTED_SAMPLING) != 0u) {
-		diffuse = imageLoad(temporal_projected_diffuse, pixel).rgb;
-		specular = imageLoad(temporal_projected_specular, pixel).rgb;
-	} else {
-		diffuse = imageLoad(heitz_direct_diffuse, pixel).rgb;
-		specular = imageLoad(heitz_direct_specular, pixel).rgb;
-	}
-	imageStore(out_direct_diffuse, pixel, vec4(diffuse, 0));
-	imageStore(out_direct_specular, pixel, vec4(specular, 0));
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+
+    if (any(greaterThanEqual(pixel, ubo.ubo.res))) {
+        return;
+    }
+    vec3 diffuse, specular;
+
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_PROJECTED_SAMPLING) != 0u) {
+        diffuse = imageLoad(temporal_projected_diffuse, pixel).rgb;
+        specular = imageLoad(temporal_projected_specular, pixel).rgb;
+    } else {
+        diffuse = imageLoad(heitz_direct_diffuse, pixel).rgb;
+        specular = imageLoad(heitz_direct_specular, pixel).rgb;
+    }
+    imageStore(out_direct_diffuse, pixel, vec4(diffuse, 0));
+    imageStore(out_direct_specular, pixel, vec4(specular, 0));
 }

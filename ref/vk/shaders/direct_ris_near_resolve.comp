@@ -10,12 +10,17 @@ layout(set=0,binding=3,rgba16f) uniform readonly image2D temporal_projected_diff
 layout(set=0,binding=4,rgba16f) uniform readonly image2D temporal_projected_specular;
 layout(set=0,binding=20,rgba16f) uniform writeonly image2D out_ris_near_diffuse;
 layout(set=0,binding=21,rgba16f) uniform writeonly image2D out_ris_near_specular;
+
 void main() {
-    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
-    if(any(greaterThanEqual(p,ubo.ubo.res))) return;
-    bool projected=(ubo.ubo.renderer_flags&RENDERER_FLAG_PROJECTED_SAMPLING)!=0u;
-    vec3 d=projected ? imageLoad(temporal_projected_diffuse,p).rgb : imageLoad(heitz_direct_diffuse,p).rgb;
-    vec3 s=projected ? imageLoad(temporal_projected_specular,p).rgb : imageLoad(heitz_direct_specular,p).rgb;
-    imageStore(out_ris_near_diffuse,p,vec4(d,0));
-    imageStore(out_ris_near_specular,p,vec4(s,0));
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+
+    if (any(greaterThanEqual(p, ubo.ubo.res))) {
+        return;
+    }
+    bool projected = (ubo.ubo.renderer_flags & RENDERER_FLAG_PROJECTED_SAMPLING) != 0u;
+    vec3 d = projected ? imageLoad(temporal_projected_diffuse, p).rgb : imageLoad(heitz_direct_diffuse, p).rgb;
+    vec3 s = projected ? imageLoad(temporal_projected_specular, p).rgb : imageLoad(heitz_direct_specular, p).rgb;
+
+    imageStore(out_ris_near_diffuse, p, vec4(d, 0));
+    imageStore(out_ris_near_specular, p, vec4(s, 0));
 }

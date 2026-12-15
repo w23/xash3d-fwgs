@@ -16,12 +16,13 @@ layout(set = 0, binding = 23, rgba16f) uniform writeonly image2D out_lc_direct_s
 
 #include "lc_update_common.glsl"
 
-vec3 polygonRadiance(PolygonLight l, vec3 P, vec3 N, out vec3 L)
-{
+vec3 polygonRadiance(PolygonLight l, vec3 P, vec3 N, out vec3 L) {
     L = vec3(0);
     uint offset = l.vertices_count_offset & 65535u, count = l.vertices_count_offset >> 16;
-    if (count < 3u || l.area <= 0.0)
+
+    if (count < 3u || l.area <= 0.0) {
         return vec3(0);
+    }
 
     vec3 a = lights.m.polygon_vertices[offset].xyz;
     float total = 0.0;
@@ -38,43 +39,52 @@ vec3 polygonRadiance(PolygonLight l, vec3 P, vec3 N, out vec3 L)
         center += ((a + v + w) / 3.0) * area;
     }
 
-    if (total <= 0.0)
+    if (total <= 0.0) {
         return vec3(0);
+    }
 
     vec3 d = center / total - P;
     float distance = length(d);
-    if (distance < 0.02)
+
+    if (distance < 0.02) {
         return vec3(0);
+    }
 
     L = d / distance;
-    if (dot(N, L) <= 0.0)
+
+    if (dot(N, L) <= 0.0) {
         return vec3(0);
+    }
     vec3 value = l.emissive * (total * max(-dot(l.plane.xyz, L), 0.0) / (distance * distance));
 
     return lcWeight(value) > 0.0 && !shadowed(P, L, distance) ? value : vec3(0);
 }
 
-void updatePixel(ivec2 pix)
-{
+void updatePixel(ivec2 pix) {
     ivec2 res = ivec2(LIGHTCACHE_SIDE);
     SH value = SH(vec4(0), vec2(0));
     uint index = lightcacheIndex(pix);
 
     if (lightcacheInCapacity(index, res) && !lightcacheUpdateDisabled()) {
         vec3 P, N;
+
         lightcacheSurface(index, P, N);
 
         uint cluster;
+
         if (lcLoadCluster(P, cluster)) {
             uint count = min(uint(light_grid.clusters_[cluster].num_polygons), MAX_VISIBLE_SURFACE_LIGHTS);
 
             for (uint j = 0u; j < count; ++j) {
                 uint id = uint(light_grid.clusters_[cluster].polygons[j]);
-                if (id >= lights.m.num_polygons)
+
+                if (id >= lights.m.num_polygons) {
                     continue;
+                }
 
                 vec3 L;
                 vec3 radiance = polygonRadiance(lights.m.polygons[id], P, N, L);
+
                 accumulate_SH(value, irradiance_to_SH(radiance, L), 1.0);
             }
         }

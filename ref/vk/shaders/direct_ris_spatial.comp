@@ -41,18 +41,22 @@ bool inside(ivec2 p) {
 // Diffuse uses the existing GI reconstruction's geometric surface test.
 // Specular uses reflection's depth, normal, roughness and mutual-horizon weights.
 float surfaceWeightDiffuse(float plane_tolerance, Surface c, Surface s) {
-    if (dot(c.G, s.G) < 0.9 || abs(dot(s.P - c.P, c.G)) > plane_tolerance) return 0.0;
+    if (dot(c.G, s.G) < 0.9 || abs(dot(s.P - c.P, c.G)) > plane_tolerance) {
+        return 0.0;
+    }
     return 1.0;
 }
 
 float surfaceWeightSpecular(Surface c, Surface s, float alpha, vec3 params) {
-    float weight = 1.0 - smoothstep(RECON_DEPTH_FADE_START, RECON_DEPTH_FADE_END,
-        abs(viewDepth(s.P) * params.x - 1.0));
+    float weight = 1.0 - smoothstep(RECON_DEPTH_FADE_START, RECON_DEPTH_FADE_END, abs(viewDepth(s.P) * params.x - 1.0));
+
     weight *= 1.0 - smoothstep(0.0, params.y, 1.0 - dot(c.N, s.N));
     float alpha_error = abs(s.rm.x * s.rm.x - alpha) * params.z;
+
     weight *= 1.0 - smoothstep(0.1, 0.7, alpha_error);
     vec3 delta = s.P - c.P;
     vec3 D = delta / max(length(delta), 1e-6);
+
     weight *= smoothstep(-0.15, -0.02, dot(c.G, D));
     weight *= smoothstep(-0.15, -0.02, dot(s.G, -D));
     return weight;
@@ -66,25 +70,33 @@ float surfaceWeightSpecular(Surface c, Surface s, float alpha, vec3 params) {
 #undef RIS_SPECULAR
 
 void main() {
-    if (ubo.ubo.spatial_fast != 0u) return;
+    if (ubo.ubo.spatial_fast != 0u) {
+        return;
+    }
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    if (!inside(p)) return;
+
+    if (!inside(p)) {
+        return;
+    }
     vec4 diffuse = vec4(0), specular = vec4(0);
+
     if (ubo.ubo.direct_ris_spatial == 0u) {
         diffuse.rgb = imageLoad(ris_lobe_diffuse, p).rgb;
         specular.rgb = imageLoad(ris_lobe_specular, p).rgb;
     } else if (imageLoad(position_t, p).w > 0.0) {
         Surface c = surfaceAt(p);
         vec3 f0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), c.rm.y);
-        uint rotation_seed=(ubo.ubo.spatial_sampling_flags & 2u)!=0u ? ubo.ubo.random_seed : 0u;
+        uint rotation_seed = (ubo.ubo.spatial_sampling_flags & 2u) != 0u ? ubo.ubo.random_seed : 0u;
         float angle = 2.0 * kPi * uintToFloat01(xxhash32(uvec4(uvec2(p), rotation_seed, 0x706f6973u)));
         float cs = cos(angle), sn = sin(angle);
         mat2 rotation = mat2(cs, sn, -sn, cs);
         vec4 stats = imageLoad(ris_luma_stats, p);
         float plane_tolerance = imageLoad(position_t, p).w * 0.01;
+
         diffuse = reconstructDiffuse(p, c, f0, rotation, stats.xz, plane_tolerance);
         specular = reconstructSpecular(p, c, f0, rotation, stats.yw, plane_tolerance);
     }
     imageStore(out_ris_spatial_diffuse, p, vec4(clamp(diffuse.rgb, vec3(0), vec3(65504)), clamp(diffuse.a, 0.0, 1.0)));
-    imageStore(out_ris_spatial_specular, p, vec4(clamp(specular.rgb, vec3(0), vec3(65504)), clamp(specular.a, 0.0, 1.0)));
+    imageStore(out_ris_spatial_specular, p,
+               vec4(clamp(specular.rgb, vec3(0), vec3(65504)), clamp(specular.a, 0.0, 1.0)));
 }

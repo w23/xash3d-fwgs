@@ -23,31 +23,38 @@ layout(set = 0, binding = 24, rgba16f) uniform writeonly image2D out_heitz_perce
 layout(set = 0, binding = 25, rgba16f) uniform writeonly image2D out_heitz_perceptual_specular;
 
 vec4 loadExposureTemporalData(ivec2 p) {
-	return imageLoad(prev_temporal_exposure, p);
+    return imageLoad(prev_temporal_exposure, p);
 }
+
 #include "exposure_read.glsl"
 
 void main() {
-	if ((ubo.ubo.renderer_flags & RENDERER_FLAG_PROJECTED_SAMPLING) != 0u) return;
-	const ivec2 p = ivec2(gl_GlobalInvocationID.xy), res = ubo.ubo.res;
-	if (!heitzInside(p, res)) return;
-	vec3 sd, ud, ss, us;
-	heitzRaw(p, sd, ud, ss, us);
-	const vec3 encoded_us = heitzFilterEncode(us);
-	imageStore(out_heitz_encoded_sd, p, vec4(heitzFilterEncode(sd), encoded_us.x));
-	imageStore(out_heitz_encoded_ud, p, vec4(heitzFilterEncode(ud), encoded_us.y));
-	imageStore(out_heitz_encoded_ss, p, vec4(heitzFilterEncode(ss), encoded_us.z));
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_PROJECTED_SAMPLING) != 0u) {
+        return;
+    }
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy), res = ubo.ubo.res;
 
-	const vec3 ad = imageLoad(heitz_poly_analytic_diffuse, p).rgb
-		+ imageLoad(heitz_point_analytic_diffuse, p).rgb;
-	const vec3 as = imageLoad(heitz_poly_analytic_specular, p).rgb
-		+ imageLoad(heitz_point_analytic_specular, p).rgb;
-	const float exposure = readAutoExposure(res) * imageLoad(legacy_blend, p).a;
-	// Estimate shadow noise independently of surface color: material edges are
-	// not visibility noise and must not change the shadow filter footprint.
-	// Keep exposure and separate lobes so visible noise still drives filtering.
-	const vec3 pd = LINEARtoSRGB(max(exposure * ad * heitzRatio(sd, ud), vec3(0.0)));
-	const vec3 ps = LINEARtoSRGB(max(exposure * as * heitzRatio(ss, us), vec3(0.0)));
-	imageStore(out_heitz_perceptual_diffuse, p, vec4(clamp(pd, 0.0, 1.0), 0.0));
-	imageStore(out_heitz_perceptual_specular, p, vec4(clamp(ps, 0.0, 1.0), 0.0));
+    if (!heitzInside(p, res)) {
+        return;
+    }
+    vec3 sd, ud, ss, us;
+
+    heitzRaw(p, sd, ud, ss, us);
+    const vec3 encoded_us = heitzFilterEncode(us);
+
+    imageStore(out_heitz_encoded_sd, p, vec4(heitzFilterEncode(sd), encoded_us.x));
+    imageStore(out_heitz_encoded_ud, p, vec4(heitzFilterEncode(ud), encoded_us.y));
+    imageStore(out_heitz_encoded_ss, p, vec4(heitzFilterEncode(ss), encoded_us.z));
+
+    const vec3 ad = imageLoad(heitz_poly_analytic_diffuse, p).rgb + imageLoad(heitz_point_analytic_diffuse, p).rgb;
+    const vec3 as = imageLoad(heitz_poly_analytic_specular, p).rgb + imageLoad(heitz_point_analytic_specular, p).rgb;
+    const float exposure = readAutoExposure(res) * imageLoad(legacy_blend, p).a;
+    // Estimate shadow noise independently of surface color: material edges are
+    // not visibility noise and must not change the shadow filter footprint.
+    // Keep exposure and separate lobes so visible noise still drives filtering.
+    const vec3 pd = LINEARtoSRGB(max(exposure * ad * heitzRatio(sd, ud), vec3(0.0)));
+    const vec3 ps = LINEARtoSRGB(max(exposure * as * heitzRatio(ss, us), vec3(0.0)));
+
+    imageStore(out_heitz_perceptual_diffuse, p, vec4(clamp(pd, 0.0, 1.0), 0.0));
+    imageStore(out_heitz_perceptual_specular, p, vec4(clamp(ps, 0.0, 1.0), 0.0));
 }

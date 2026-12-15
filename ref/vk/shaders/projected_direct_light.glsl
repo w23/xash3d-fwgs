@@ -49,56 +49,72 @@ layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D PROJECTED_SPECU
 #endif
 
 void shadeProjectedDirect(vec3 position, float encoded_view, vec4 packed_normals, vec2 rm, vec3 srgb, vec2 xi,
-		out vec3 diffuse, out vec3 specular) {
-	diffuse = specular = vec3(0);
-	const vec3 to_view = ubo.ubo.inv_view[3].xyz - position;
-	if (!(dot(to_view, to_view) > 0.0)) return;
-	const vec3 V = primaryView(encoded_view, normalize(to_view));
-	vec3 geometry_normal = normalDecode(packed_normals.xy);
-	vec3 shading_normal = normalDecode(packed_normals.zw);
-	if (dot(V, geometry_normal) < 0.0) {
-		geometry_normal = -geometry_normal;
-		shading_normal = -shading_normal;
-	}
-	MaterialProperties material;
-	material.base_color = SRGBtoLINEAR(srgb);
-	material.roughness = rm.r;
-	material.metalness = rm.g;
-	computeLighting(position + geometry_normal * .001, shading_normal, V, material, xi, diffuse, specular);
+                          out vec3 diffuse, out vec3 specular) {
+    diffuse = specular = vec3(0);
+    const vec3 to_view = ubo.ubo.inv_view[3].xyz - position;
+
+    if (!(dot(to_view, to_view) > 0.0)) {
+        return;
+    }
+    const vec3 V = primaryView(encoded_view, normalize(to_view));
+    vec3 geometry_normal = normalDecode(packed_normals.xy);
+    vec3 shading_normal = normalDecode(packed_normals.zw);
+
+    if (dot(V, geometry_normal) < 0.0) {
+        geometry_normal = -geometry_normal;
+        shading_normal = -shading_normal;
+    }
+    MaterialProperties material;
+
+    material.base_color = SRGBtoLINEAR(srgb);
+    material.roughness = rm.r;
+    material.metalness = rm.g;
+    computeLighting(position + geometry_normal * .001, shading_normal, V, material, xi, diffuse, specular);
 }
 
 void main() {
-	if (!projectedDirectEnabled()) return;
-	const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-	vec3 diffuse = vec3(0), specular = vec3(0);
+    if (!projectedDirectEnabled()) {
+        return;
+    }
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    vec3 diffuse = vec3(0), specular = vec3(0);
 #ifdef PROJECTED_RELIGHT
-	if (!projectedInside(pixel, projectedBlockExtent()) || !projectedHistoryValid()) return;
-	const ivec4 pair = ivec4(imageLoad(projected_donor, pixel));
-	if (pair.x >= 0) {
-		const ivec2 donor = pair.xy;
-		const vec4 previous = imageLoad(geometry_prev_position, pair.zw);
-		const vec3 displacement = imageLoad(position_t, pair.zw).xyz - previous.xyz;
-		const vec3 position = imageLoad(prev_position_t, donor).xyz + displacement;
-		shadeProjectedDirect(position, previous.w, imageLoad(prev_normals_gs, donor),
-			imageLoad(prev_material_rmxx, donor).rg, imageLoad(prev_base_color_a, donor).rgb,
-			directLightXi(donor, projectedPreviousSeed()), diffuse, specular);
-	}
+    if (!projectedInside(pixel, projectedBlockExtent()) || !projectedHistoryValid()) {
+        return;
+    }
+    const ivec4 pair = ivec4(imageLoad(projected_donor, pixel));
+
+    if (pair.x >= 0) {
+        const ivec2 donor = pair.xy;
+        const vec4 previous = imageLoad(geometry_prev_position, pair.zw);
+        const vec3 displacement = imageLoad(position_t, pair.zw).xyz - previous.xyz;
+        const vec3 position = imageLoad(prev_position_t, donor).xyz + displacement;
+
+        shadeProjectedDirect(position, previous.w, imageLoad(prev_normals_gs, donor),
+                             imageLoad(prev_material_rmxx, donor).rg, imageLoad(prev_base_color_a, donor).rgb,
+                             directLightXi(donor, projectedPreviousSeed()), diffuse, specular);
+    }
 #if LIGHT_POLYGON
-	const int light_column = 0;
+    const int light_column = 0;
 #else
-	const int light_column = 1;
+    const int light_column = 1;
 #endif
-	imageStore(out_projected_relit, projectedTileTexel(pixel, ivec2(light_column, 0)), vec4(projectedHalfRadiance(diffuse), 0));
-	imageStore(out_projected_relit, projectedTileTexel(pixel, ivec2(light_column, 1)), vec4(projectedHalfRadiance(specular), 0));
+    imageStore(out_projected_relit, projectedTileTexel(pixel, ivec2(light_column, 0)),
+               vec4(projectedHalfRadiance(diffuse), 0));
+    imageStore(out_projected_relit, projectedTileTexel(pixel, ivec2(light_column, 1)),
+               vec4(projectedHalfRadiance(specular), 0));
 #else
-	if (!projectedInside(pixel, ubo.ubo.res)) return;
-	const vec4 position = imageLoad(position_t, pixel);
-	if (position.w > 0.0) {
-		shadeProjectedDirect(position.xyz, imageLoad(geometry_prev_position, pixel).w, imageLoad(normals_gs, pixel),
-			imageLoad(material_rmxx, pixel).rg, imageLoad(base_color_a, pixel).rgb,
-			directLightXi(pixel, ubo.ubo.random_seed), diffuse, specular);
-	}
-	imageStore(PROJECTED_DIFFUSE_OUTPUT, pixel, vec4(projectedHalfRadiance(diffuse), 0));
-	imageStore(PROJECTED_SPECULAR_OUTPUT, pixel, vec4(projectedHalfRadiance(specular), 0));
+    if (!projectedInside(pixel, ubo.ubo.res)) {
+        return;
+    }
+    const vec4 position = imageLoad(position_t, pixel);
+
+    if (position.w > 0.0) {
+        shadeProjectedDirect(position.xyz, imageLoad(geometry_prev_position, pixel).w, imageLoad(normals_gs, pixel),
+                             imageLoad(material_rmxx, pixel).rg, imageLoad(base_color_a, pixel).rgb,
+                             directLightXi(pixel, ubo.ubo.random_seed), diffuse, specular);
+    }
+    imageStore(PROJECTED_DIFFUSE_OUTPUT, pixel, vec4(projectedHalfRadiance(diffuse), 0));
+    imageStore(PROJECTED_SPECULAR_OUTPUT, pixel, vec4(projectedHalfRadiance(specular), 0));
 #endif
 }

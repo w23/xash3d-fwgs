@@ -25,53 +25,58 @@ const int TILE_LAST = TILE_SIZE - 1;
 const int PARTNER_DISTANCE = 3;
 shared ivec4 tile[3][TILE_SIZE][TILE_SIZE];
 
-bool inside(ivec2 pixel, ivec2 extent)
-{
+bool inside(ivec2 pixel, ivec2 extent) {
     return all(greaterThanEqual(pixel, ivec2(0))) && all(lessThan(pixel, extent));
 }
 
-ivec4 directSources(ivec2 pixel)
-{
+ivec4 directSources(ivec2 pixel) {
     return inside(pixel, ubo.ubo.res) ? ivec4(imageLoad(lc_path_reproject_direct, pixel)) : ivec4(-1);
 }
 
-ivec2 pathSource(ivec4 sources, bool reflection)
-{
+ivec2 pathSource(ivec4 sources, bool reflection) {
     return reflection ? sources.zw : sources.xy;
 }
 
-bool hasDuplicate(ivec2 local, ivec2 source, bool reflection, int round_index)
-{
+bool hasDuplicate(ivec2 local, ivec2 source, bool reflection, int round_index) {
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             ivec2 neighbor = local + ivec2(x, y);
-            if ((x != 0 || y != 0) && all(equal(pathSource(tile[round_index][neighbor.y][neighbor.x], reflection), source)))
+
+            if ((x != 0 || y != 0) &&
+                all(equal(pathSource(tile[round_index][neighbor.y][neighbor.x], reflection), source))) {
                 return true;
+            }
         }
     }
     return false;
 }
 
-bool lcReflectionSwapAllowed(ivec2 pixel, ivec2 donor)
-{
+bool lcReflectionSwapAllowed(ivec2 pixel, ivec2 donor) {
     float roughness = imageLoad(material_rmxx, pixel).r;
-    if (roughness <= 0.0)
-        return false;
 
-    if (roughness > 0.5)
+    if (roughness <= 0.0) {
+        return false;
+    }
+
+    if (roughness > 0.5) {
         return true;
+    }
 
     vec4 old_position = imageLoad(prev_position_t, donor);
     vec3 old_view = ubo.ubo.prev_inv_view[3].xyz - old_position.xyz;
-    if (old_position.w <= 0.0 || dot(old_view, old_view) <= 1e-12)
+
+    if (old_position.w <= 0.0 || dot(old_view, old_view) <= 1e-12) {
         return false;
+    }
 
     vec4 normals = imageLoad(normals_gs, pixel);
     vec3 G = normalDecode(normals.xy), N = normalDecode(normals.zw);
     vec3 P = imageLoad(position_t, pixel).xyz;
     vec3 V = primaryView(imageLoad(geometry_prev_position, pixel).w, normalize(ubo.ubo.inv_view[3].xyz - P));
-    if (dot(G, V) < 0.0)
+
+    if (dot(G, V) < 0.0) {
         N = -N;
+    }
 
     vec3 old_normal = normalDecode(imageLoad(prev_normals_gs, donor).zw);
     vec3 current_mirror = reflect(-V, N);
@@ -82,52 +87,58 @@ bool lcReflectionSwapAllowed(ivec2 pixel, ivec2 donor)
     return dot(current_mirror, old_mirror) >= threshold;
 }
 
-bool shouldSwap(ivec2 origin, ivec2 a, ivec2 b, ivec2 source_a, ivec2 source_b, bool reflection, int round_index)
-{
-    if (source_a.x < 0 || source_b.x < 0 || all(equal(source_a, source_b)))
+bool shouldSwap(ivec2 origin, ivec2 a, ivec2 b, ivec2 source_a, ivec2 source_b, bool reflection, int round_index) {
+    if (source_a.x < 0 || source_b.x < 0 || all(equal(source_a, source_b))) {
         return false;
-    if (!hasDuplicate(a, source_a, reflection, round_index) && !hasDuplicate(b, source_b, reflection, round_index))
+    }
+    if (!hasDuplicate(a, source_a, reflection, round_index) && !hasDuplicate(b, source_b, reflection, round_index)) {
         return false;
-    if (hasDuplicate(a, source_b, reflection, round_index) || hasDuplicate(b, source_a, reflection, round_index))
+    }
+    if (hasDuplicate(a, source_b, reflection, round_index) || hasDuplicate(b, source_a, reflection, round_index)) {
         return false;
+    }
 
     ivec2 pixel_a = origin + a, pixel_b = origin + b;
+
     return lcHistoryDonorValid(pixel_a, source_b) && lcHistoryDonorValid(pixel_b, source_a) &&
-        (!reflection || (lcReflectionSwapAllowed(pixel_a, source_b) && lcReflectionSwapAllowed(pixel_b, source_a)));
+           (!reflection || (lcReflectionSwapAllowed(pixel_a, source_b) && lcReflectionSwapAllowed(pixel_b, source_a)));
 }
 
-void shuffleRound(ivec2 origin, ivec2 local, int round_index)
-{
+void shuffleRound(ivec2 origin, ivec2 local, int round_index) {
     ivec4 a = tile[round_index][local.y][local.x];
+
     if (any(equal(local, ivec2(0))) || any(equal(local, ivec2(TILE_LAST)))) {
         tile[round_index + 1][local.y][local.x] = a;
         return;
     }
 
     // Disjoint pairs within the interior. Pair leaders write both destinations.
-    if (local[round_index] > PARTNER_DISTANCE)
+    if (local[round_index] > PARTNER_DISTANCE) {
         return;
+    }
 
     ivec2 partner = local;
+
     partner[round_index] += PARTNER_DISTANCE;
     ivec4 b = tile[round_index][partner.y][partner.x];
     bool bounce = shouldSwap(origin, local, partner, a.xy, b.xy, false, round_index);
     bool reflection = shouldSwap(origin, local, partner, a.zw, b.zw, true, round_index);
+
     tile[round_index + 1][local.y][local.x] = ivec4(bounce ? b.xy : a.xy, reflection ? b.zw : a.zw);
     tile[round_index + 1][partner.y][partner.x] = ivec4(bounce ? a.xy : b.xy, reflection ? a.zw : b.zw);
 }
 
-uint historyPriority(ivec2 pixel)
-{
+uint historyPriority(ivec2 pixel) {
     uvec2 parity = uvec2(pixel) & 1u;
+
     return (parity.x + 2u * parity.y + ubo.ubo.frame_counter) & 3u;
 }
 
-void main()
-{
+void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 local = ivec2(gl_LocalInvocationID.xy);
     ivec2 origin = pixel - local;
+
     tile[0][local.y][local.x] = directSources(pixel);
     barrier();
     shuffleRound(origin, local, 0);
@@ -135,26 +146,33 @@ void main()
     shuffleRound(origin, local, 1);
     barrier();
 
-    if (!inside(pixel, ubo.ubo.res))
+    if (!inside(pixel, ubo.ubo.res)) {
         return;
+    }
 
     // Resolve duplicates left by concurrent swaps or by a lack of compatible donors.
     // The border stays fixed, so direct coordinates also describe the adjacent tile's border.
     ivec4 sources = tile[2][local.y][local.x];
     uint priority = historyPriority(pixel);
+
     for (int y = -1; y <= 1 && (sources.x >= 0 || sources.z >= 0); ++y) {
         for (int x = -1; x <= 1; ++x) {
             ivec2 offset = ivec2(x, y);
-            if (historyPriority(pixel + offset) >= priority)
+
+            if (historyPriority(pixel + offset) >= priority) {
                 continue;
+            }
 
             ivec2 neighbor = local + offset;
-            ivec4 other = inside(neighbor, ivec2(TILE_SIZE))
-                ? tile[2][neighbor.y][neighbor.x] : directSources(pixel + offset);
-            if (all(equal(other.xy, sources.xy)))
+
+            ivec4 other =
+                inside(neighbor, ivec2(TILE_SIZE)) ? tile[2][neighbor.y][neighbor.x] : directSources(pixel + offset);
+            if (all(equal(other.xy, sources.xy))) {
                 sources.xy = ivec2(-1);
-            if (all(equal(other.zw, sources.zw)))
+            }
+            if (all(equal(other.zw, sources.zw))) {
                 sources.zw = ivec2(-1);
+            }
         }
     }
     imageStore(out_lc_path_reproject_shuffled, pixel, vec4(sources));

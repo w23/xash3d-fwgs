@@ -28,6 +28,7 @@ void storeSplit(ivec2 p, vec4 signal, float scale) {
 #endif
 #if FIREFLY_SPLIT_REFLECTION
     vec4 source = imageLoad(reflection_reuse_radiance, p);
+
     imageStore(out_reflection_reuse_base, p, vec4(source.rgb * scale, source.a));
 #if REFLECTION_REUSE_FIREFLIES
     imageStore(out_reflection_fireflies, p, vec4(source.rgb * (1.0 - scale), source.a));
@@ -38,9 +39,13 @@ void storeSplit(ivec2 p, vec4 signal, float scale) {
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = ubo.ubo.res / FIREFLY_PIXEL_SCALE;
-    if (any(greaterThanEqual(p, size))) return;
+
+    if (any(greaterThanEqual(p, size))) {
+        return;
+    }
 
     vec4 signal = imageLoad(FIREFLY_INPUT, p);
+
     if ((ubo.ubo.renderer_flags & RENDERER_FLAG_FIREFLY_REJECTION) == 0u) {
         storeSplit(p, signal, 1.0);
         return;
@@ -49,13 +54,20 @@ void main() {
     float sum = 0.0;
     float sumSquared = 0.0;
     int count = 0;
+
     for (int y = -4; y <= 4; ++y) {
         for (int x = -4; x <= 4; ++x) {
-            if (abs(x) <= 1 && abs(y) <= 1) continue;
+            if (abs(x) <= 1 && abs(y) <= 1) {
+                continue;
+            }
             ivec2 q = p + ivec2(x, y);
-            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) {
+                continue;
+            }
 
             float value = luminance(imageLoad(FIREFLY_INPUT, q).rgb);
+
             sum += value;
             sumSquared += value * value;
             ++count;
@@ -63,12 +75,16 @@ void main() {
     }
 
     float scale = 1.0;
+
     if (count > 0) {
         float mean = sum / float(count);
         float sigma = sqrt(max(sumSquared / float(count) - mean * mean, 0.0));
         float limit = mean + 2.0 * sigma;
         float center = luminance(signal.rgb);
-        if (center > limit) scale = limit / center;
+
+        if (center > limit) {
+            scale = limit / center;
+        }
     }
     storeSplit(p, signal, scale);
 }

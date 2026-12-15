@@ -45,12 +45,12 @@ vec3 bloomBrightPass(vec3 colour) {
     float brightness = dot(colour, vec3(0.2126, 0.7152, 0.0722));
     float knee = max(BLOOM_THRESHOLD * BLOOM_SOFT_KNEE, 1e-5);
     float soft = clamp(brightness - BLOOM_THRESHOLD + knee, 0.0, 2.0 * knee);
+
     soft = soft * soft / (4.0 * knee);
     return colour * (max(soft, brightness - BLOOM_THRESHOLD) / max(brightness, 1e-5));
 }
 
 bool bloomDisplay(uint mode) {
-    return mode == DEBUG_DISPLAY_DISABLED || mode == DEBUG_DISPLAY_BLOOM ||
-        mode == DEBUG_DISPLAY_BLOOM_SOURCE;
+    return mode == DEBUG_DISPLAY_DISABLED || mode == DEBUG_DISPLAY_BLOOM || mode == DEBUG_DISPLAY_BLOOM_SOURCE;
 }
 #endif

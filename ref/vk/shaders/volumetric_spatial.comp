@@ -13,15 +13,22 @@ layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D out_volume_filte
 
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), res = volumeResolution();
-    if (any(greaterThanEqual(pixel, res))) return;
+
+    if (any(greaterThanEqual(pixel, res))) {
+        return;
+    }
     vec4 guide = imageLoad(temporal_volume_guide, pixel);
     vec3 result = vec3(0);
     float weights = 0.0;
-    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
-        ivec2 p = clamp(pixel + ivec2(x,y), ivec2(0), res-1);
-        float w = exp(-0.75 * float(x*x+y*y)) * volumeGuideWeight(guide, imageLoad(temporal_volume_guide, p));
-        result += imageLoad(temporal_volume, p).rgb * w;
-        weights += w;
+
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 p = clamp(pixel + ivec2(x, y), ivec2(0), res - 1);
+            float w = exp(-0.75 * float(x * x + y * y)) * volumeGuideWeight(guide, imageLoad(temporal_volume_guide, p));
+
+            result += imageLoad(temporal_volume, p).rgb * w;
+            weights += w;
+        }
     }
     imageStore(out_volume_filtered, pixel, vec4(result / max(weights, 1e-8), 0));
 }

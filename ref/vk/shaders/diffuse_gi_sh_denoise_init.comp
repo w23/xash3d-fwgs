@@ -25,68 +25,81 @@ const float GI_RECONSTRUCTION_MIN_NORMAL_DOT = 0.9;
 const float GI_RECONSTRUCTION_DEPTH_FRACTION = 0.01;
 
 bool onSameSurface(ivec2 sample_pix, vec4 center, vec3 normal) {
-	const ivec2 primary_pix = sample_pix * GI_DOWNSAMPLE;
-	const vec4 sample_position = imageLoad(position_t, primary_pix);
-	// Measure depth relative to the center's tangent plane so sloped surfaces can gather.
-	const float plane_distance = abs(dot(sample_position.xyz - center.xyz, normal));
-	if (sample_position.w <= 0.0 || plane_distance > center.w * GI_RECONSTRUCTION_DEPTH_FRACTION)
-		return false;
+    const ivec2 primary_pix = sample_pix * GI_DOWNSAMPLE;
+    const vec4 sample_position = imageLoad(position_t, primary_pix);
+    // Measure depth relative to the center's tangent plane so sloped surfaces can gather.
+    const float plane_distance = abs(dot(sample_position.xyz - center.xyz, normal));
 
-	const vec3 sample_normal = normalDecode(imageLoad(normals_gs, primary_pix).xy);
-	return dot(normal, sample_normal) >= GI_RECONSTRUCTION_MIN_NORMAL_DOT;
+    if (sample_position.w <= 0.0 || plane_distance > center.w * GI_RECONSTRUCTION_DEPTH_FRACTION) {
+        return false;
+    }
+
+    const vec3 sample_normal = normalDecode(imageLoad(normals_gs, primary_pix).xy);
+
+    return dot(normal, sample_normal) >= GI_RECONSTRUCTION_MIN_NORMAL_DOT;
 }
 
 SH readBounceSH(ivec2 sample_pix) {
-	const vec3 radiance = imageLoad(firefly_filtered_diffuse, sample_pix).rgb;
-	const vec3 direction = imageLoad(first_bounce_direction, sample_pix).xyz;
-	const float direction_length = length(direction);
-	if (!(direction_length > 0.0) || isinf(direction_length) ||
-		any(isnan(radiance)) || any(isinf(radiance)))
-		return SH(vec4(0.0), vec2(0.0));
+    const vec3 radiance = imageLoad(firefly_filtered_diffuse, sample_pix).rgb;
+    const vec3 direction = imageLoad(first_bounce_direction, sample_pix).xyz;
+    const float direction_length = length(direction);
 
-	return irradiance_to_SH(radiance, direction / direction_length);
+    if (!(direction_length > 0.0) || isinf(direction_length) || any(isnan(radiance)) || any(isinf(radiance))) {
+        return SH(vec4(0.0), vec2(0.0));
+    }
+
+    return irradiance_to_SH(radiance, direction / direction_length);
 }
 
 void main() {
-	const ivec2 res = ubo.ubo.res;
-	const ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 res = ubo.ubo.res;
+    const ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
 
-	if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DENOISE_GI_BY_SH) == 0 ||
-		any(greaterThanEqual(pix, res))) {
-		return;
-	}
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DENOISE_GI_BY_SH) == 0 || any(greaterThanEqual(pix, res))) {
+        return;
+    }
 
-	const ivec2 bounce_res = res / GI_DOWNSAMPLE;
-	SH sum = SH(vec4(0.0), vec2(0.0));
-	int count = 0;
-	if ((ubo.ubo.renderer_flags & RENDERER_FLAG_GI_POISSON) == 0u) {
-		const ivec2 center_sample = pix / GI_DOWNSAMPLE;
-		if (all(lessThan(center_sample, bounce_res)))
-			sum = readBounceSH(center_sample);
-	} else if (all(greaterThan(bounce_res, ivec2(0)))) {
-		const vec4 center = imageLoad(position_t, pix);
-		if (center.w > 0.0) {
-			const vec3 normal = normalDecode(imageLoad(normals_gs, pix).xy);
-			for (int i = 0; i < reconstruction_poisson.length(); ++i) {
-				const vec2 screen_sample = vec2(pix) + GI_RECONSTRUCTION_RADIUS * reconstruction_poisson[i].xy;
-				const ivec2 sample_pix = ivec2(round(screen_sample / float(GI_DOWNSAMPLE)));
-				if (any(lessThan(sample_pix, ivec2(0))) || any(greaterThanEqual(sample_pix, bounce_res)) ||
-					!onSameSurface(sample_pix, center, normal))
-					continue;
+    const ivec2 bounce_res = res / GI_DOWNSAMPLE;
+    SH sum = SH(vec4(0.0), vec2(0.0));
+    int count = 0;
 
-				accumulate_SH(sum, readBounceSH(sample_pix), 1.0);
-				++count;
-			}
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_GI_POISSON) == 0u) {
+        const ivec2 center_sample = pix / GI_DOWNSAMPLE;
 
-			if (count == 0) {
-				const ivec2 center_sample = min(pix / GI_DOWNSAMPLE, bounce_res - 1);
-				if (onSameSurface(center_sample, center, normal))
-					sum = readBounceSH(center_sample);
-			}
-		}
-	}
+        if (all(lessThan(center_sample, bounce_res))) {
+            sum = readBounceSH(center_sample);
+        }
+    } else if (all(greaterThan(bounce_res, ivec2(0)))) {
+        const vec4 center = imageLoad(position_t, pix);
 
-	const float inv_count = 1.0 / float(max(count, 1));
-	imageStore(out_sh1_ping, pix, sum.shY * inv_count);
-	imageStore(out_sh2_ping, pix, vec4(sum.CoCg * inv_count, 0.0, 0.0));
+        if (center.w > 0.0) {
+            const vec3 normal = normalDecode(imageLoad(normals_gs, pix).xy);
+
+            for (int i = 0; i < reconstruction_poisson.length(); ++i) {
+                const vec2 screen_sample = vec2(pix) + GI_RECONSTRUCTION_RADIUS * reconstruction_poisson[i].xy;
+                const ivec2 sample_pix = ivec2(round(screen_sample / float(GI_DOWNSAMPLE)));
+
+                if (any(lessThan(sample_pix, ivec2(0))) || any(greaterThanEqual(sample_pix, bounce_res)) ||
+                    !onSameSurface(sample_pix, center, normal)) {
+                    continue;
+                }
+
+                accumulate_SH(sum, readBounceSH(sample_pix), 1.0);
+                ++count;
+            }
+
+            if (count == 0) {
+                const ivec2 center_sample = min(pix / GI_DOWNSAMPLE, bounce_res - 1);
+
+                if (onSameSurface(center_sample, center, normal)) {
+                    sum = readBounceSH(center_sample);
+                }
+            }
+        }
+    }
+
+    const float inv_count = 1.0 / float(max(count, 1));
+
+    imageStore(out_sh1_ping, pix, sum.shY * inv_count);
+    imageStore(out_sh2_ping, pix, vec4(sum.CoCg * inv_count, 0.0, 0.0));
 }

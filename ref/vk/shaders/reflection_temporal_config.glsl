@@ -43,8 +43,7 @@ bool reflectionLengthValid(float value) {
 }
 
 float encodeReflectionLength(float value) {
-    return reflectionLengthValid(value)
-        ? min(value * REFLECTION_LENGTH_STORAGE_SCALE, 65504.0) : 0.0;
+    return reflectionLengthValid(value) ? min(value * REFLECTION_LENGTH_STORAGE_SCALE, 65504.0) : 0.0;
 }
 
 float decodeReflectionLength(float value) {

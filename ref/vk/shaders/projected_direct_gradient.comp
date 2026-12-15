@@ -16,38 +16,52 @@ layout(set = 0, binding = 14, rgba32f) uniform writeonly image2D out_projected_g
 #include "projected_direct_raw.glsl"
 
 void main() {
-	if (!projectedDirectEnabled()) return;
-	const ivec2 block = ivec2(gl_GlobalInvocationID.xy);
-	if (!projectedInside(block, projectedBlockExtent()) || !projectedHistoryValid()) return;
-	const ivec2 donor = ivec2(imageLoad(projected_donor, block).xy);
-	vec4 gradient = vec4(0);
-	if (donor.x >= 0) {
-		const vec3 diffuse = imageLoad(projected_relit, block).rgb
-			+ imageLoad(projected_relit, projectedTileTexel(block, ivec2(1, 0))).rgb;
-		const vec3 specular = imageLoad(projected_relit, projectedTileTexel(block, ivec2(0, 1))).rgb
-			+ imageLoad(projected_relit, projectedTileTexel(block, ivec2(1, 1))).rgb;
-		const vec2 relit_luma = vec2(projectedLuminance(diffuse), projectedLuminance(specular));
-		const vec2 old_luma = imageLoad(prev_projected_raw_history, donor).xy;
-		gradient = vec4(relit_luma - old_luma, max(relit_luma, old_luma));
-	}
-	imageStore(out_projected_gradient_a, block, gradient);
+    if (!projectedDirectEnabled()) {
+        return;
+    }
+    const ivec2 block = ivec2(gl_GlobalInvocationID.xy);
 
-	vec2 sum = vec2(0), squares = vec2(0);
-	float count = 0.0;
-	const ivec2 base = block * PROJECTED_BLOCK_SIZE;
-	for (int y = 0; y < PROJECTED_BLOCK_SIZE; ++y) {
-		for (int x = 0; x < PROJECTED_BLOCK_SIZE; ++x) {
-			const ivec2 pixel = base + ivec2(x, y);
-			if (!projectedInside(pixel, ubo.ubo.res) || imageLoad(position_t, pixel).w <= 0.0) continue;
-			vec3 diffuse, specular;
-			projectedRawDirect(pixel, diffuse, specular);
-			const vec2 luma = vec2(projectedLuminance(diffuse), projectedLuminance(specular));
-			sum += luma;
-			squares += luma * luma;
-			count += 1.0;
-		}
-	}
-	const vec2 mean = sum / max(count, 1.0);
-	const vec2 variance = max(squares / max(count, 1.0) - mean * mean, vec2(0));
-	imageStore(out_projected_gradient_a, projectedTileTexel(block, ivec2(1, 0)), vec4(mean, variance));
+    if (!projectedInside(block, projectedBlockExtent()) || !projectedHistoryValid()) {
+        return;
+    }
+    const ivec2 donor = ivec2(imageLoad(projected_donor, block).xy);
+    vec4 gradient = vec4(0);
+
+    if (donor.x >= 0) {
+        const vec3 diffuse = imageLoad(projected_relit, block).rgb +
+                             imageLoad(projected_relit, projectedTileTexel(block, ivec2(1, 0))).rgb;
+        const vec3 specular = imageLoad(projected_relit, projectedTileTexel(block, ivec2(0, 1))).rgb +
+                              imageLoad(projected_relit, projectedTileTexel(block, ivec2(1, 1))).rgb;
+        const vec2 relit_luma = vec2(projectedLuminance(diffuse), projectedLuminance(specular));
+        const vec2 old_luma = imageLoad(prev_projected_raw_history, donor).xy;
+
+        gradient = vec4(relit_luma - old_luma, max(relit_luma, old_luma));
+    }
+    imageStore(out_projected_gradient_a, block, gradient);
+
+    vec2 sum = vec2(0), squares = vec2(0);
+    float count = 0.0;
+    const ivec2 base = block * PROJECTED_BLOCK_SIZE;
+
+    for (int y = 0; y < PROJECTED_BLOCK_SIZE; ++y) {
+        for (int x = 0; x < PROJECTED_BLOCK_SIZE; ++x) {
+            const ivec2 pixel = base + ivec2(x, y);
+
+            if (!projectedInside(pixel, ubo.ubo.res) || imageLoad(position_t, pixel).w <= 0.0) {
+                continue;
+            }
+            vec3 diffuse, specular;
+
+            projectedRawDirect(pixel, diffuse, specular);
+            const vec2 luma = vec2(projectedLuminance(diffuse), projectedLuminance(specular));
+
+            sum += luma;
+            squares += luma * luma;
+            count += 1.0;
+        }
+    }
+    const vec2 mean = sum / max(count, 1.0);
+    const vec2 variance = max(squares / max(count, 1.0) - mean * mean, vec2(0));
+
+    imageStore(out_projected_gradient_a, projectedTileTexel(block, ivec2(1, 0)), vec4(mean, variance));
 }

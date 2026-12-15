@@ -19,25 +19,40 @@ layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D out_projected_co
 #include "direct_temporal_confidence.glsl"
 
 vec2 projectedChange(ivec2 block) {
-	const vec4 gradient = imageLoad(projected_gradient_b, block);
-	return 1.0 - directTemporalConfidence(gradient.xy, gradient.zw);
+    const vec4 gradient = imageLoad(projected_gradient_b, block);
+
+    return 1.0 - directTemporalConfidence(gradient.xy, gradient.zw);
 }
 
 void main() {
-	if (!projectedDirectEnabled()) return;
-	const ivec2 block = ivec2(gl_GlobalInvocationID.xy);
-	const ivec2 extent = projectedBlockExtent();
-	if (!projectedInside(block, extent) || !projectedHistoryValid()) return;
-	const ProjectedSurface center = projectedBlockGuide(block);
-	vec2 change = projectedChange(block);
-	for (int y = -1; y <= 1; ++y) {
-		for (int x = -1; x <= 1; ++x) {
-			if (x == 0 && y == 0) continue;
-			const ivec2 tap = block + ivec2(x, y);
-			if (!projectedInside(tap, extent)) continue;
-			const float weight = projectedSurfaceWeight(center, projectedBlockGuide(tap));
-			if (weight > 1e-4) change = max(change, weight * projectedChange(tap));
-		}
-	}
-	imageStore(out_projected_confidence, block, vec4(1.0 - change, 0, 0));
+    if (!projectedDirectEnabled()) {
+        return;
+    }
+    const ivec2 block = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 extent = projectedBlockExtent();
+
+    if (!projectedInside(block, extent) || !projectedHistoryValid()) {
+        return;
+    }
+    const ProjectedSurface center = projectedBlockGuide(block);
+    vec2 change = projectedChange(block);
+
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) {
+                continue;
+            }
+            const ivec2 tap = block + ivec2(x, y);
+
+            if (!projectedInside(tap, extent)) {
+                continue;
+            }
+            const float weight = projectedSurfaceWeight(center, projectedBlockGuide(tap));
+
+            if (weight > 1e-4) {
+                change = max(change, weight * projectedChange(tap));
+            }
+        }
+    }
+    imageStore(out_projected_confidence, block, vec4(1.0 - change, 0, 0));
 }
