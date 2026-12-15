@@ -25,7 +25,7 @@ layout(set = 0, binding = 11, rgba32f) uniform readonly image2D geometry_prev_po
 layout(set = 0, binding = 12, rgba32f) uniform readonly image2D temporal_direct_ris_diffuse;
 layout(set = 0, binding = 13, rgba32f) uniform readonly image2D temporal_direct_ris_specular;
 layout(set = 0, binding = 14, rgba8) uniform readonly image2D temporal_direct_ris_visibility;
-layout(set = 0, binding = 15, rgba8) uniform readonly image2D ris_confidence;
+layout(set = 0, binding = 15, rgba16f) uniform readonly image2D ris_confidence;
 layout(set = 0, binding = 16, rgba32f) uniform readonly image2D ris_luma_stats;
 layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_ris_spatial_diffuse;
 layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_ris_spatial_specular;
@@ -36,6 +36,7 @@ bool inside(ivec2 p) {
 
 #include "direct_ris_material.glsl"
 #include "direct_variance_weight.glsl"
+#include "direct_temporal_confidence.glsl"
 
 // Diffuse uses the existing GI reconstruction's geometric surface test.
 // Specular uses reflection's depth, normal, roughness and mutual-horizon weights.

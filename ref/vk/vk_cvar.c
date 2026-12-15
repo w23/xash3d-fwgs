@@ -76,14 +76,14 @@ void VK_LoadCvarsAfterInit( void )
 		rt_direct_ris_history = gEngine.Cvar_Get("rt_direct_ris_history", "2000", FCVAR_GLCONFIG, "Mean direct reservoir lifetime in updates: random restart probability is 1/value; minimum 1, no hard history cap");
 		rt_spatial_reconstruction_fast_radius = gEngine.Cvar_Get("rt_spatial_reconstruction_fast_radius", "7", FCVAR_GLCONFIG, "Fast specular and reflection gather radius in pixels; diffuse uses rt_direct_ris_diffuse_radius");
 		rt_restir_permutation = gEngine.Cvar_Get("rt_restir_permutation", "0", FCVAR_GLCONFIG, "Enable XOR-3 donor permutation for all direct RIS reservoir channels");
-		rt_spatial_poisson_temporal = gEngine.Cvar_Get("rt_spatial_poisson_temporal", "0", FCVAR_GLCONFIG, "Vary spatial Poisson rotation across frames; 0 keeps a stable per-pixel angle");
+		rt_spatial_poisson_temporal = gEngine.Cvar_Get("rt_spatial_poisson_temporal", "1", FCVAR_GLCONFIG, "Vary spatial Poisson rotation across frames; 0 keeps a stable per-pixel angle");
 		rt_spatial_fast_bilateral = gEngine.Cvar_Get("rt_spatial_fast_bilateral", "1", FCVAR_GLCONFIG, "Post-spatial 5x5 bilateral filter using packed surface gates");
 		rt_spatial_fast_firefly_sigma = gEngine.Cvar_Get("rt_spatial_fast_firefly_sigma", "1", FCVAR_GLCONFIG, "Fast firefly upper limit: outer-ring mean plus this many sigma; 0 clamps to mean");
 		rt_spatial_reconstruction_fast = gEngine.Cvar_Get("rt_spatial_reconstruction_fast", "1", FCVAR_GLCONFIG, "Use packed spatial reconstruction for RIS and reflections");
 		rt_direct_ris_spatial = gEngine.Cvar_Get("rt_direct_ris_spatial", "1", FCVAR_GLCONFIG, "Reconstruct direct RIS LTC lobes spatially; 0 restores raw material-shaded RIS");
 		rt_direct_ris_candidates = gEngine.Cvar_Get("rt_direct_ris_candidates", "16", FCVAR_GLCONFIG, "Fresh stochastic light proposals per direct reservoir update (0 to 65535); 0 reuses history only");
 		rt_direct_ris_temporal_reset_threshold = gEngine.Cvar_Get("rt_direct_ris_temporal_reset_threshold", "0.5", FCVAR_GLCONFIG, "Remap spatial confidence [threshold,1] to temporal trust [0,1]; below threshold resets radiance history (0 to 1)");
-		rt_direct_ris_temporal = gEngine.Cvar_Get("rt_direct_ris_temporal", "1", FCVAR_GLCONFIG, "Accumulate spatial direct RIS radiance using reservoir and visibility confidence");
+		rt_direct_ris_temporal = gEngine.Cvar_Get("rt_direct_ris_temporal", "1", FCVAR_GLCONFIG, "Accumulate spatial direct RIS radiance using paired unshadowed LTC relighting confidence");
 		rt_direct_ris_diffuse_radius = gEngine.Cvar_Get("rt_direct_ris_diffuse_radius", "12", FCVAR_GLCONFIG, "Direct diffuse lobe Poisson radius in pixels");
 		rt_direct_ris_specular_radius_scale = gEngine.Cvar_Get("rt_direct_ris_specular_radius_scale", "1", FCVAR_GLCONFIG, "Scale the reflection reconstruction radius for direct specular lobes");
 	} else {

@@ -18,6 +18,12 @@ layout(set = 0, binding = 12, rgba8) uniform readonly image2D material_rmxx;
 layout(set = 0, binding = 13, rgba8) uniform readonly image2D base_color_a;
 layout(set = 0, binding = 14, rgba32f) uniform readonly image2D geometry_prev_position;
 #if defined(RIS_REPROJECT)
+layout(set = 0, binding = 52, rgba32f) uniform readonly image2D prev_temporal_direct_ris_shading;
+layout(set = 0, binding = 53, rgba32f) uniform readonly image2D lc_path_reproject_direct;
+layout(set = 0, binding = 54, rgba32f) uniform readonly image2D prev_position_t;
+layout(set = 0, binding = 55, rgba16f) uniform readonly image2D prev_normals_gs;
+layout(set = 0, binding = 56, rgba8) uniform readonly image2D prev_material_rmxx;
+layout(set = 0, binding = 57, rgba8) uniform readonly image2D prev_base_color_a;
 layout(set = 0, binding = 48, rgba32f) uniform readonly image2D prev_temporal_direct_ris_uv;
 layout(set = 0, binding = 49, rgba32f) uniform writeonly image2D out_ris_reproject_uv;
 layout(set = 0, binding = 50, rgba8) uniform readonly image2D prev_temporal_direct_ris_visibility;
@@ -41,10 +47,11 @@ layout(set = 0, binding = 40, rgba32f) uniform writeonly image2D out_temporal_di
 layout(set = 0, binding = 41, rgba32f) uniform writeonly image2D out_temporal_direct_ris_specular;
 layout(set = 0, binding = 42, rgba32f) uniform writeonly image2D out_temporal_direct_ris_meta;
 #else
+layout(set = 0, binding = 52, rgba32f) uniform writeonly image2D out_temporal_direct_ris_shading;
 layout(set = 0, binding = 48, rgba32f) uniform readonly image2D temporal_direct_ris_uv;
 layout(set = 0, binding = 49, rgba8) uniform writeonly image2D out_temporal_direct_ris_visibility;
 layout(set = 0, binding = 50, rgba32f) uniform readonly image2D ris_candidate_auxiliary;
-layout(set = 0, binding = 51, rgba8) uniform writeonly image2D out_ris_confidence;
+layout(set = 0, binding = 51, rgba16f) uniform writeonly image2D out_ris_confidence;
 layout(set = 0, binding = 37, rgba32f) uniform readonly image2D temporal_direct_ris_diffuse;
 layout(set = 0, binding = 38, rgba32f) uniform readonly image2D temporal_direct_ris_specular;
 layout(set = 0, binding = 44, rgba16f) uniform writeonly image2D out_ris_lobe_diffuse;
@@ -61,12 +68,13 @@ layout(set = 0, binding = 33, std430) readonly buffer Vertices { Vertex a[]; } v
 #include "noise.glsl"
 #include "color_spaces.glsl"
 #include "primary_view.glsl"
+#include "direct_temporal_confidence.glsl"
 #define RAY_QUERY
 #define LIGHT_POINT 1
 #define LIGHT_POLYGON 1
 #define LIGHT_POINT_ANALYTIC 1
 #define LIGHT_POLYGON_ANALYTIC 1
-#if defined(RIS_SHADE)
+#if defined(RIS_SHADE) || defined(RIS_REPROJECT)
 #define LTC_RECONSTRUCTION_LOBES
 #endif
 #include "light.glsl"
@@ -77,7 +85,7 @@ layout(set = 0, binding = 33, std430) readonly buffer Vertices { Vertex a[]; } v
 // Visibility is tested only during final shading, never during candidate selection.
 // IDs 1..256 are point/spot lights; IDs 257..512 are polygon lights.
 const uint RIS_POLYGON = 257u;
-const float RIS_VERSION = 8.0;
+const float RIS_VERSION = 9.0;
 
 struct DirectReservoir {
     uint id;
@@ -86,7 +94,7 @@ struct DirectReservoir {
     float count;
     vec2 uv;
     float confidence;
-    float previous_visibility;
+    float confidence_luminance;
 };
 
 float pointNear(PointLight light, vec3 P) { return directPointRadius(light,P); }
@@ -235,11 +243,6 @@ void replayDonor(inout DirectReservoir r, ivec2 source, bool specular,
         : imageLoad(prev_temporal_direct_ris_diffuse, source);
     vec4 uv = imageLoad(prev_temporal_direct_ris_uv, source);
     replay(r, history, specular ? uv.zw : uv.xy, specular ? meta.y : meta.x, specular, P, N, V, material);
-    // Visibility follows the reservoir's own shuffled donor, not the radiance
-    // reprojection footprint. Do not inherit the donor's previous confidence.
-    vec4 visibility = imageLoad(prev_temporal_direct_ris_visibility, source);
-    r.previous_visibility = specular ? visibility.y : visibility.x;
-    r.confidence *= specular ? visibility.w : visibility.z;
 }
 #endif
 
@@ -259,6 +262,67 @@ void shadeLtc(uint id, vec3 P, vec3 N, vec3 V, MaterialProperties material, out 
         accumulatePointLightLtc(lights.m.point_lights[id - 1u], P, N, V, material, diffuse, specular);
 }
 
+#if defined(RIS_SHADE) || defined(RIS_REPROJECT)
+// The probe stores physical, unweighted LTC luminance: neither reservoir W nor
+// visibility may turn a random sample replacement into a lighting gradient.
+vec2 unshadowedShading(uint id, vec2 uv, vec3 P, vec3 N, vec3 V, MaterialProperties material) {
+    if (!validLightId(id)) return vec2(0);
+    ltc_skip_visibility = true;
+    ltc_white_lobe = false;
+    ltc_use_saved_sample = true;
+    ltc_saved_sample_uv = uv;
+    vec3 d, s;
+    shadeLtc(id, P, N, V, material, d, s);
+    ltc_skip_visibility = false;
+    float residual = id >= RIS_POLYGON ? 1.0 - polygonNear(lights.m.polygons[id - RIS_POLYGON], P)
+        : 1.0 - pointNear(lights.m.point_lights[id - 1u], P);
+    return max(vec2(luminance(d), luminance(s)) * residual, vec2(0));
+}
+#endif
+
+#if defined(RIS_REPROJECT)
+// Returns confidence and its luminance importance. Always replay the OLD ID,
+// including when it was evicted/restarted; retain its old visibility, no ray.
+vec2 shadingConfidence(ivec2 pixel, ivec2 source, bool specular) {
+    if (any(lessThan(source, ivec2(0))) || any(greaterThanEqual(source, ubo.ubo.res))) return vec2(1, 0);
+    vec4 meta = imageLoad(prev_temporal_direct_ris_meta, source);
+    if (meta.z != RIS_VERSION || meta.w != float(((ubo.ubo.frame_counter - 1u) & 65535u) + 1u)) return vec2(1, 0);
+    // Historical visibility is a relevance mask only. A light which contributed
+    // nothing to the old radiance must not invalidate that radiance when relit.
+    // Visibility changes themselves belong to a separate shadow confidence.
+    vec4 old_visibility = imageLoad(prev_temporal_direct_ris_visibility, source);
+    if ((specular ? old_visibility.y : old_visibility.x) <= 0.0) return vec2(1, 0);
+    vec2 old = imageLoad(prev_temporal_direct_ris_shading, source).xy;
+    float old_luma = max(specular ? old.y : old.x, 0.0);
+    if (isnan(old_luma) || isinf(old_luma)) return vec2(1, 0);
+    vec4 history = specular ? imageLoad(prev_temporal_direct_ris_specular, source)
+        : imageLoad(prev_temporal_direct_ris_diffuse, source);
+    if (history.x == 0.0) return vec2(1, 0); // No probe; random restarts do not reset radiance.
+    if (any(isnan(history)) || any(isinf(history)) || history.x < 1.0 || history.x > 512.0) return vec2(1, 0);
+    uint id = repairLightId(uint(history.x), history.w);
+    if (!validLightId(id)) return vec2(0, old_luma * max(history.y, 0.0));
+    // Same geometry/material replay as PROJECTED_RELIGHT, before any donor shuffle.
+    vec4 previous = imageLoad(geometry_prev_position, pixel);
+    vec3 displacement = imageLoad(position_t, pixel).xyz - previous.xyz;
+    vec3 position = imageLoad(prev_position_t, source).xyz + displacement;
+    vec3 V = primaryView(previous.w, normalize(ubo.ubo.inv_view[3].xyz - position));
+    vec4 normals = imageLoad(prev_normals_gs, source);
+    vec3 G = normalDecode(normals.xy), N = normalDecode(normals.zw);
+    if (dot(G, V) < 0.0) { G = -G; N = -N; }
+    vec2 rm = imageLoad(prev_material_rmxx, source).rg;
+    MaterialProperties material = MaterialProperties(SRGBtoLINEAR(imageLoad(prev_base_color_a, source).rgb), rm.g, rm.r);
+    vec4 uv = imageLoad(prev_temporal_direct_ris_uv, source);
+    vec2 relit = unshadowedShading(id, specular ? uv.zw : uv.xy, position + G * 0.001, N, V, material);
+    float current_luma = specular ? relit.y : relit.x;
+    if (isnan(current_luma) || isinf(current_luma) || isnan(old_luma) || isinf(old_luma)) return vec2(1, 0);
+    float importance = max(current_luma, old_luma);
+    // Keep old W fixed for both sides: it scales spatial contribution, but
+    // a stochastic change in reservoir normalization is never a gradient.
+    return vec2(directTemporalConfidence(vec2(current_luma - old_luma), vec2(importance)).x,
+        importance * max(history.y, 0.0));
+}
+#endif
+
 void main() {
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ubo.ubo.res))) return;
@@ -266,6 +330,7 @@ void main() {
     vec4 metadata = vec4(0);
     vec3 diffuse = vec3(0), specular = vec3(0);
 #if defined(RIS_SHADE)
+    vec2 shading_luma = vec2(0);
     vec4 lobe_diffuse = vec4(0), lobe_specular = vec4(0);
     vec4 sample_diffuse = vec4(0), sample_specular = vec4(0);
     vec2 visibility = vec2(0);
@@ -296,6 +361,15 @@ void main() {
         if (keep_diffuse) replayDonor(rd, diffuse_source, false, P, N, V, material);
         ivec2 specular_source = ivec2(imageLoad(direct_ris_reproject_rotated, pixel).zw);
         if (keep_specular) replayDonor(rs, specular_source, true, P, N, V, material);
+        // Confidence belongs to the radiance reprojection, independently of
+        // reservoir permutation, deduplication, random restart and fresh winners.
+        vec4 probe_sources = imageLoad(lc_path_reproject_direct, pixel);
+        vec2 diffuse_confidence = shadingConfidence(pixel, ivec2(probe_sources.xy), false);
+        vec2 specular_confidence = shadingConfidence(pixel, ivec2(probe_sources.zw), true);
+        rd.confidence = diffuse_confidence.x;
+        rd.confidence_luminance = diffuse_confidence.y;
+        rs.confidence = specular_confidence.x;
+        rs.confidence_luminance = specular_confidence.y;
 #elif defined(RIS_CANDIDATES_PASS)
         vec4 dr = imageLoad(ris_reproject_diffuse, pixel), sr = imageLoad(ris_reproject_specular, pixel);
         vec4 meta = imageLoad(ris_reproject_meta, pixel);
@@ -327,8 +401,8 @@ void main() {
             bool accept_specular = offer(rs, id, target.y, target.y * float(total));
             if (accept_diffuse || accept_specular) {
                 vec2 uv = freshSurfaceUV(id, P, xi);
-                if (accept_diffuse) { rd.uv = uv; rd.confidence = 0.0; }
-                if (accept_specular) { rs.uv = uv; rs.confidence = 0.0; }
+                if (accept_diffuse) rd.uv = uv;
+                if (accept_specular) rs.uv = uv;
             }
         }
 #else
@@ -365,6 +439,10 @@ void main() {
             sample_specular = ltc_visibility_sample;
             visibility.y = ltc_sample_visibility;
         }
+        vec2 diffuse_probe = unshadowedShading(did, selected_uv.xy, P, N, V, material);
+        vec2 specular_probe = same_sample ? diffuse_probe
+            : unshadowedShading(sid, selected_uv.zw, P, N, V, material);
+        shading_luma = vec2(diffuse_probe.x, specular_probe.y);
 #endif
         metadata = vec4(rd.target, rs.target, RIS_VERSION, float((ubo.ubo.frame_counter & 65535u) + 1u));
     }
@@ -373,22 +451,23 @@ void main() {
     imageStore(out_ris_reproject_specular, pixel, encodeRaw(rs));
     imageStore(out_ris_reproject_meta, pixel, metadata);
     imageStore(out_ris_reproject_uv, pixel, vec4(rd.uv, rs.uv));
-    imageStore(out_ris_reproject_auxiliary, pixel, vec4(rd.confidence, rs.confidence, rd.previous_visibility, rs.previous_visibility));
+    imageStore(out_ris_reproject_auxiliary, pixel, vec4(rd.confidence, rs.confidence, rd.confidence_luminance, rs.confidence_luminance));
 #elif defined(RIS_CANDIDATES_PASS)
     // W=sum/(M*target). History stores the unshadowed selected light and W.
     imageStore(out_temporal_direct_ris_diffuse, pixel, encodeReservoir(rd));
     imageStore(out_temporal_direct_ris_specular, pixel, encodeReservoir(rs));
     imageStore(out_temporal_direct_ris_meta, pixel, metadata);
     imageStore(out_temporal_direct_ris_uv, pixel, vec4(rd.uv, rs.uv));
-    imageStore(out_ris_candidate_auxiliary, pixel, vec4(rd.confidence, rs.confidence, rd.previous_visibility, rs.previous_visibility));
+    imageStore(out_ris_candidate_auxiliary, pixel, vec4(rd.confidence, rs.confidence, rd.confidence_luminance, rs.confidence_luminance));
 #else
     imageStore(out_ris_lobe_diffuse, pixel, vec4(clamp(lobe_diffuse.rgb, vec3(0), vec3(65504)), lobe_diffuse.a));
     imageStore(out_ris_lobe_specular, pixel, vec4(clamp(lobe_specular.rgb, vec3(0), vec3(65504)), lobe_specular.a));
     vec2 valid_visibility = vec2(float(sample_diffuse.w > 0.0), float(sample_specular.w > 0.0));
     vec4 auxiliary = imageLoad(ris_candidate_auxiliary, pixel);
-    vec2 confidence = auxiliary.xy * vec2(equal(visibility, auxiliary.zw)) * valid_visibility;
+    vec2 confidence = clamp(auxiliary.xy, 0.0, 1.0);
+    imageStore(out_temporal_direct_ris_shading, pixel, vec4(shading_luma, 0, 0));
     imageStore(out_temporal_direct_ris_visibility, pixel, vec4(visibility, valid_visibility));
-    imageStore(out_ris_confidence, pixel, vec4(confidence, 0, 0));
+    imageStore(out_ris_confidence, pixel, vec4(confidence, clamp(auxiliary.zw, 0.0, 65504.0)));
     imageStore(out_ris_sample_diffuse, pixel, sample_diffuse);
     imageStore(out_ris_sample_specular, pixel, sample_specular);
 #endif

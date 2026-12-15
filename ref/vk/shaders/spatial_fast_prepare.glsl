@@ -21,7 +21,7 @@ layout(set=0,binding=5,rgba32f) uniform readonly image2D reflection_reuse_base;
 layout(set=0,binding=4,rgba32f) uniform readonly image2D FAST_RAY;
 layout(set=0,binding=5,rgba16f) uniform readonly image2D FAST_LOBE;
 layout(set=0,binding=6,rgba8) uniform readonly image2D temporal_direct_ris_visibility;
-layout(set=0,binding=7,rgba8) uniform readonly image2D ris_confidence;
+layout(set=0,binding=7,rgba16f) uniform readonly image2D ris_confidence;
 #endif
 layout(set=0,binding=8,rgba32f) uniform readonly image2D geometry_prev_position;
 #if FAST_KIND == 1
@@ -58,7 +58,7 @@ void main() {
         ray_length=ray.w; valid=ray.w>0.0;
         vec4 radiance=imageLoad(FAST_LOBE,p); valid=valid && radiance.a>0.0;
         color=radiance.rgb*imageLoad(temporal_direct_ris_visibility,p)[FAST_KIND];
-        confidence=imageLoad(ris_confidence,p)[FAST_KIND]>0.5;
+        // Experiment: bypass reservoir confidence for direct-light reconstruction.
         if(!valid) ray.xyz=N;
 #endif
         float alpha=rough*rough; float cone=atan(2.0*max(alpha,sqrt(1e-5)));

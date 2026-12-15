@@ -243,12 +243,24 @@ come from different emitters. Accepted zero-valued shadow samples and empty
 proposals remain in normalization. No extra visibility rays, SH conversion,
 or firefly rejection are added by this experiment.
 
-Confidence starts at 1 only when a valid old selected sample survives reprojection.
-A fresh winning proposal resets it to 0 even if the light ID is unchanged.
-An invalid/rejected/restarted reservoir also starts at 0. Shading compares its
-binary visibility with the previous visibility at that reservoir's own shuffled
-donor. Changed visibility or missing valid visibility resets confidence to 0.
-Prior confidence is not recursively inherited; stable samples can recover next frame.
+RIS shading confidence uses paired unshadowed LTC relighting. The shade pass
+stores physical diffuse/specular luminance for the selected emitters in
+`temporal_direct_ris_shading`, without reservoir W or visibility. Reprojection
+re-evaluates those same emitters using the previous material and normals,
+displaced previous position and current view, as in `PROJECTED_RELIGHT`.
+Probes use `lc_path_reproject_direct` before deduplication and permutation;
+random restarts and fresh winning candidates do not modify their confidence.
+The relative gradient formula is shared with projected confidence:
+`confidence = 1-clamp(abs(Lnew-Lold)/max(Lnew,Lold,1e-5),0,1)`.
+Both probe evaluations use material-shaded LTC, even when spatial reconstruction
+uses white lobes. Relighting adds analytic evaluations but no shadow rays.
+
+Historical visibility only masks probe relevance: a previously occluded emitter
+leaves shading confidence at 1. Visibility changes do not feed confidence, and
+current probe visibility is not tested. Missing/empty historical probes also
+leave confidence at 1; geometric radiance-history rejection still applies.
+Only the selected historical emitters are probed, so changes to other emitters
+can remain undetected. Light-ID repair retains the existing center-hash heuristic.
 
 Spatial uses exactly the projected a-trous luminance/variance weight expression:
 `sigma = 3*sqrt(var_center + var_neighbor) + 0.02*max(mean_center, mean_neighbor) + 1e-4`,
@@ -259,12 +271,18 @@ geometry-weighted 3x3 raw residual statistics and uses this factor in its existi
 Poisson gather. No relighting pass, separate variance reset rule, temporal moments,
 history color clamp or new temporal brightness threshold is added.
 
-Temporal confidence remaps the reconstructed spatial confidence independently per
-channel: `clamp((spatial_confidence-threshold)/(1-threshold),0,1)`, using
-`rt_direct_ris_temporal_reset_threshold` (default 0.7). At or below the threshold,
-previous radiance contributes zero and effective history restarts at one frame.
-Threshold 0 restores the previous confidence response; threshold 1 trusts only
-spatial confidence exactly equal to 1. The exact projected accumulation formula is shared in
+Spatial gathers relighting confidence according to the probe contribution:
+`sum(wi*Ai*Ci)/sum(wi*Ai)`, including the center with `wcenter=1`.
+`Ai=Vold*Wold*max(Lold,Lnew)`; the old reservoir W is held fixed and only scales
+spatial importance, never the relative luminance gradient. Importance is stored
+in the confidence image ZW channels, saturated to FP16 range. Always-hidden,
+black and missing probes have zero importance; an all-zero footprint returns 1.
+The old ID is relit even if the reservoir has restarted or selected a new ID.
+Its old visibility is assumed unchanged; no second shadow ray is traced.
+Temporal reads the spatial result independently per channel without a threshold
+remap. Unlike projected, no separate gradient a-trous/dilation is used. The confidence image
+uses FP16 rather than UNORM8 to retain small luminance changes.
+`rt_direct_ris_temporal_reset_threshold` is bypassed. The exact projected accumulation formula is shared in
 `direct_temporal_accumulation.glsl`: `age=min(previous_age,255)`,
 `weight=confidence*age/(1+age)`, `new_age=1/(1-weight)`.
 Confidence 0 therefore discards history immediately; partial spatial confidence
@@ -285,8 +303,7 @@ Controls (defaults):
 - `rt_direct_ris_candidates 16`: fresh proposals per update (integer 0..65535);
   0 retains history reuse without new light proposals.
 - `rt_direct_ris_temporal 1`: temporal residual radiance accumulation; 0 uses spatial only.
-- `rt_direct_ris_temporal_reset_threshold 0.7`: map spatial confidence [threshold,1]
-  to temporal confidence [0,1]; range 0..1.
+- `rt_direct_ris_temporal_reset_threshold 0.5`: currently bypassed by paired LTC confidence.
 - `rt_direct_ris_spatial 1`: enable the experimental lobe gather; 0 bypasses it.
 - `rt_direct_ris_diffuse_radius 12`: diffuse Poisson radius in pixels; 0 uses center.
 - `rt_direct_ris_specular_radius_scale 1`: multiplier on reflection's computed
@@ -433,9 +450,9 @@ its temporal metadata alpha is preserved. Reference/non-fast paths are unchanged
 shader for both direct RIS channels, copying the shuffled/deduplicated map.
 Set 1 to restore permutation. GI/reflection path donor maps are unchanged.
 
-`rt_spatial_poisson_temporal 0` (default) uses only pixel coordinates and the
-fixed Poisson stream tag for rotation: angles differ between pixels but remain
-stable across frames. Set 1 to use the frame random seed again. This applies to
+`rt_spatial_poisson_temporal 1` (default) uses the frame random seed for rotation.
+Set 0 to use only pixel coordinates and the fixed Poisson stream tag: angles
+differ between pixels but remain stable across frames. This applies to
 fast gathers and reference RIS/reflection spatial gathers. It does not change
 reservoir candidate RNG, normal-encoding dither, or the deduplication pass.
 

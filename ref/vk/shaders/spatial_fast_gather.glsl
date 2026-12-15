@@ -10,6 +10,7 @@
 #include "spatial_fast_pack.glsl"
 #include "reflection_temporal_config.glsl"
 #include "direct_variance_weight.glsl"
+#include "direct_temporal_confidence.glsl"
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0) uniform UBO { UniformBuffer ubo; } ubo;
 layout(set=0,binding=1,rgba32ui) uniform readonly uimage2D FAST_PACK_IN;
@@ -18,6 +19,7 @@ layout(set=0,binding=3,rgba8) uniform readonly image2D material_rmxx;
 layout(set=0,binding=4,rgba8) uniform readonly image2D base_color_a;
 #if FAST_KIND != 2
 layout(set=0,binding=5,rgba32f) uniform readonly image2D ris_luma_stats;
+layout(set=0,binding=12,rgba16f) uniform readonly image2D ris_confidence;
 #endif
 #if FAST_KIND == 2
 layout(set=0,binding=6,rgba16f) uniform readonly image2D firefly_filtered_specular;
@@ -86,7 +88,7 @@ void main() {
             vec3 fresnel=dot(ray.xyz+view,ray.xyz+view)>1e-10 ? spotFresnel(view,ray.xyz,F0) : vec3(1);
             result=imageLoad(ris_lobe_specular,p).rgb * imageLoad(temporal_direct_ris_visibility,p).y * fresnel;
         }
-        imageStore(FAST_RESULT,p,vec4(clamp(result,vec3(0),vec3(65504)),fastConfidence(c)));
+        imageStore(FAST_RESULT,p,vec4(clamp(result,vec3(0),vec3(65504)),imageLoad(ris_confidence,p).y));
         return;
     }
 #endif
@@ -99,8 +101,10 @@ void main() {
     vec4 center_color=imageLoad(FAST_COLOR_IN,p);
     vec3 sum=center_color.rgb*fastMaterial(N,R,fastUnoct(c.y),f0,rm.y);
     float total=1.0;
-    float confidence_weight=fastValid(c) ? max(center_color.a,0.0) : 0.0;
-    float confidence=confidence_weight*fastConfidence(c);
+#if FAST_KIND != 2
+    vec2 confidence=vec2(0);
+    gatherDirectConfidence(confidence,imageLoad(ris_confidence,p),FAST_KIND,1.0);
+#endif
     bool enabled=depth>0.0;
 #if FAST_KIND == 2
     enabled=enabled && (ubo.ubo.renderer_flags&RENDERER_FLAG_REFLECTION_RECONSTRUCTION)!=0u;
@@ -141,7 +145,12 @@ void main() {
 #endif
 #endif
         if(w<=0.0) continue;
-        if(!fastValid(s)) { total+=w; continue; }
+        if(!fastValid(s)) {
+#if FAST_KIND != 2
+            gatherDirectConfidence(confidence,imageLoad(ris_confidence,q),FAST_KIND,w);
+#endif
+            total+=w; continue;
+        }
         vec3 L=fastUnoct(s.y); float receiver;
 #if FAST_KIND == 0
         receiver=max(dot(N,L),0.0);
@@ -154,16 +163,14 @@ void main() {
         vec4 source_color=imageLoad(FAST_COLOR_IN,q);
         sum+=source_color.rgb*fastMaterial(N,R,L,f0,rm.y)*w;
 #if FAST_KIND != 2
-        float importance=w*max(source_color.a,0.0);
-        confidence+=importance*fastConfidence(s);
-        confidence_weight+=importance;
+        gatherDirectConfidence(confidence,imageLoad(ris_confidence,q),FAST_KIND,w);
 #endif
         total+=w;
     }
 #if FAST_KIND == 2
     float a=encodeReflectionLength(uintBitsToFloat(c.w));
 #else
-    float a=confidence_weight>0.0 ? clamp(confidence/confidence_weight,0.0,1.0) : 0.0;
+    float a=resolveDirectConfidence(confidence);
 #endif
     imageStore(FAST_RESULT,p,vec4(clamp(sum/max(total,1e-6),vec3(0),vec3(65504)),a));
 }

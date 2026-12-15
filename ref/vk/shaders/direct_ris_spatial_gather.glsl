@@ -18,10 +18,11 @@
 vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, float plane_tolerance) {
     vec4 center = imageLoad(RIS_LOBE, p), center_ray = imageLoad(RIS_RAY, p);
     vec3 center_color = center.rgb;
+    vec2 confidence_sum = vec2(0);
+    gatherDirectConfidence(confidence_sum, imageLoad(ris_confidence, p), RIS_CHANNEL, 1.0);
     if (center_ray.w > 0.0)
         center_color *= materialResponse(c, center_ray.xyz, f0, RIS_SPECULAR != 0);
     else center_color = vec3(0);
-    float confidence_sum = imageLoad(ris_confidence, p)[RIS_CHANNEL];
     float center_visibility = imageLoad(temporal_direct_ris_visibility, p)[RIS_CHANNEL];
     uint center_light = uint(imageLoad(RIS_LIGHT, p).x);
     float alpha = c.rm.x * c.rm.x;
@@ -31,7 +32,7 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
     vec3 surface_params = vec3(1.0 / max(viewDepth(c.P), 1e-5),
         mix(0.005, 0.25, alpha), 1.0 / max(alpha, 0.02));
     {
-        if (c.rm.x < 0.004) return vec4(center_color * center_visibility, confidence_sum);
+        if (c.rm.x < 0.004) return vec4(center_color * center_visibility, resolveDirectConfidence(confidence_sum));
         float pixels_per_world = abs(ubo.ubo.proj[1][1]) * float(ubo.ubo.res.y)
             / (2.0 * max(viewDepth(c.P), 1e-5));
         float min_radius = RECON_MIN_RADIUS * smoothstep(0.004, 0.15, c.rm.x);
@@ -39,7 +40,7 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
             min_radius, RECON_MAX_RADIUS) * ubo.ubo.direct_ris_specular_radius_scale;
     }
 #endif
-    if (radius < 1.0) return vec4(center_color * center_visibility, confidence_sum);
+    if (radius < 1.0) return vec4(center_color * center_visibility, resolveDirectConfidence(confidence_sum));
     // Only the center's emitter shares the adaptive visibility estimate.
     // Its unoccluded lobes still use the full reconstruction footprint.
     vec3 same_light_sum = center_color;
@@ -67,7 +68,7 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
         if (weight <= 0.0) continue;
         // Empty proposals remain in normalization. Blocked rays retain their
         // unoccluded lobe and endpoint; their visibility is stored separately.
-        if (ray.w <= 0.0) { weight_sum += weight; confidence_sum += weight * imageLoad(ris_confidence, q)[RIS_CHANNEL]; continue; }
+        if (ray.w <= 0.0) { weight_sum += weight; gatherDirectConfidence(confidence_sum, imageLoad(ris_confidence, q), RIS_CHANNEL, weight); continue; }
         bool same_light = center_light != 0u && uint(imageLoad(RIS_LIGHT, q).x) == center_light;
         float visibility = imageLoad(temporal_direct_ris_visibility, q)[RIS_CHANNEL];
         if (same_light) {
@@ -81,9 +82,9 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
         }
         vec3 to_sample = s.P + ray.xyz * ray.w - c.P;
         float distance = length(to_sample);
-        if (distance <= 1e-6) { weight_sum += weight; confidence_sum += weight * imageLoad(ris_confidence, q)[RIS_CHANNEL]; continue; }
+        if (distance <= 1e-6) { weight_sum += weight; gatherDirectConfidence(confidence_sum, imageLoad(ris_confidence, q), RIS_CHANNEL, weight); continue; }
         vec3 L = to_sample / distance;
-        if (dot(c.G, L) <= 0.0 || dot(c.N, L) <= 0.0) { weight_sum += weight; confidence_sum += weight * imageLoad(ris_confidence, q)[RIS_CHANNEL]; continue; }
+        if (dot(c.G, L) <= 0.0 || dot(c.N, L) <= 0.0) { weight_sum += weight; gatherDirectConfidence(confidence_sum, imageLoad(ris_confidence, q), RIS_CHANNEL, weight); continue; }
         float source_response, center_response;
 #if RIS_SPECULAR
         {
@@ -110,15 +111,14 @@ vec4 RIS_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats, f
         }
         else sum += contribution * visibility;
         weight_sum += w;
-        // Use the radiance transfer weights, including zero/occluded samples.
-        confidence_sum += w * imageLoad(ris_confidence, q)[RIS_CHANNEL];
+        gatherDirectConfidence(confidence_sum, imageLoad(ris_confidence, q), RIS_CHANNEL, w);
     }
     // Without three rays, retain ordinary per-sample visibility blending.
     vec3 own_light = same_light_visible_sum;
     if (visibility_count.z >= 3u) own_light = same_light_sum * (visibility_sum.z / float(visibility_count.z));
     else if (visibility_count.y >= 3u) own_light = same_light_sum * (visibility_sum.y / float(visibility_count.y));
     else if (visibility_count.x >= 3u) own_light = same_light_sum * (visibility_sum.x / float(visibility_count.x));
-    return vec4(sum + own_light, confidence_sum) / max(weight_sum, 1e-6);
+    return vec4((sum + own_light) / max(weight_sum, 1e-6), resolveDirectConfidence(confidence_sum));
 }
 
 #undef RIS_GATHER

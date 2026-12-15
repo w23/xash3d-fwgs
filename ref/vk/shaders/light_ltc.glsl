@@ -11,6 +11,8 @@ layout(set = 0, binding = 36) uniform sampler2D ltc_lut;
 bool ltc_white_lobe = false;
 vec4 ltc_visibility_sample = vec4(0.0); // Actual shadow-ray direction, distance.
 bool ltc_defer_visibility = false;
+// Relighting probes evaluate analytic shading without tracing shadow rays.
+bool ltc_skip_visibility = false;
 float ltc_sample_visibility = 0.0;
 bool ltc_use_saved_sample = false;
 vec2 ltc_saved_sample_uv = vec2(0.0);
@@ -156,7 +158,11 @@ void accumulatePolygonLightLtc(PolygonLight poly, vec3 P, vec3 N, vec3 V,
 	ltc_visibility_sample = vec4(shadow_offset / shadow_dist, shadow_dist);
 #endif
 #ifndef HEITZ_SHADOWS
-	bool visible = !shadowed(P, shadow_offset / shadow_dist, shadow_dist);
+	bool visible = true;
+#ifdef LTC_RECONSTRUCTION_LOBES
+	if (!ltc_skip_visibility)
+#endif
+		visible = !shadowed(P, shadow_offset / shadow_dist, shadow_dist);
 #ifdef LTC_RECONSTRUCTION_LOBES
 	ltc_sample_visibility = float(visible);
 	if (!visible && !ltc_defer_visibility) return;
@@ -271,8 +277,12 @@ void accumulatePointLightLtc(PointLight light, vec3 P, vec3 N, vec3 V,
 	ltc_visibility_sample = vec4(shadow_direction, shadow_distance);
 #endif
 #ifndef HEITZ_SHADOWS
-	bool visible = !(environment ? shadowedSky(P, shadow_direction)
-	                : shadowed(P, shadow_direction, shadow_distance + shadow_offset_fudge));
+	bool visible = true;
+#ifdef LTC_RECONSTRUCTION_LOBES
+	if (!ltc_skip_visibility)
+#endif
+		visible = !(environment ? shadowedSky(P, shadow_direction)
+		                : shadowed(P, shadow_direction, shadow_distance + shadow_offset_fudge));
 #ifdef LTC_RECONSTRUCTION_LOBES
 	ltc_sample_visibility = float(visible);
 	if (!visible && !ltc_defer_visibility) return;

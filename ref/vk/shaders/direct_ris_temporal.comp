@@ -28,15 +28,8 @@ layout(set = 0, binding = 24, rgba16f) uniform writeonly image2D out_ris_direct_
 const float PROJECTED_MAX_HISTORY = 256.0;
 #include "direct_temporal_accumulation.glsl"
 
-const float RIS_RADIANCE_VERSION = 1.0;
+const float RIS_RADIANCE_VERSION = 3.0;
 bool finiteValue(vec4 v) { return !any(isnan(v)) && !any(isinf(v)); }
-
-float temporalConfidence(float spatial_confidence) {
-    float confidence = clamp(spatial_confidence, 0.0, 1.0);
-    float threshold = ubo.ubo.direct_ris_temporal_reset_threshold;
-    if (threshold >= 1.0) return confidence >= 1.0 ? 1.0 : 0.0;
-    return clamp((confidence - threshold) / (1.0 - threshold), 0.0, 1.0);
-}
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -64,12 +57,13 @@ void main() {
             if (d.a >= 1.0 && finiteValue(d)) { history_d += weights[i] * d; total.x += weights[i]; }
             if (s.a >= 1.0 && finiteValue(s)) { history_s += weights[i] * s; total.y += weights[i]; }
         }
-        // Below the spatial-confidence threshold, keep current radiance and age=1:
-        // no previous color or accumulated age survives, independently per lobe.
+        // Paired unshadowed LTC relighting; no spatial-confidence threshold and
+        // no shadow or reservoir-survival test influences radiance history.
+        vec2 confidence = clamp(vec2(current_d.a, current_s.a), 0.0, 1.0);
         if (total.x > 0.0 && finiteValue(current_d))
-            diffuse = accumulateProjectedDirect(diffuse.rgb, history_d / total.x, temporalConfidence(current_d.a));
+            diffuse = accumulateProjectedDirect(diffuse.rgb, history_d / total.x, confidence.x);
         if (total.y > 0.0 && finiteValue(current_s))
-            specular = accumulateProjectedDirect(specular.rgb, history_s / total.y, temporalConfidence(current_s.a));
+            specular = accumulateProjectedDirect(specular.rgb, history_s / total.y, confidence.y);
     }
     imageStore(out_temporal_ris_radiance_diffuse, p, diffuse);
     imageStore(out_temporal_ris_radiance_specular, p, specular);

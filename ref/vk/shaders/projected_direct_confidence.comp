@@ -16,10 +16,11 @@ layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D out_projected_co
 #include "projected_direct_common.glsl"
 #include "projected_direct_history.glsl"
 #include "projected_direct_guidance.glsl"
+#include "direct_temporal_confidence.glsl"
 
 vec2 projectedChange(ivec2 block) {
 	const vec4 gradient = imageLoad(projected_gradient_b, block);
-	return clamp(abs(gradient.xy) / max(gradient.zw, vec2(1e-5)), 0.0, 1.0);
+	return 1.0 - directTemporalConfidence(gradient.xy, gradient.zw);
 }
 
 void main() {
