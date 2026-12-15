@@ -6,6 +6,7 @@
 #include "noise.glsl"
 #include "brdf.glsl"
 #include "spatial_fast_pack.glsl"
+#include "firefly_sampling_config.glsl"
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0) uniform UBO { UniformBuffer ubo; } ubo;
 layout(set=0,binding=1,rgba32ui) uniform readonly uimage2D FAST_PACK_IN;
@@ -23,6 +24,12 @@ void main() {
         return;
     }
     vec4 color = imageLoad(FAST_RAW_COLOR, p);
+    float luma = fireflyLuma(color.rgb);
+
+    if (luma <= 0.0) {
+        imageStore(FAST_FILTERED_COLOR, p, color);
+        return;
+    }
     uvec4 center = imageLoad(FAST_PACK_IN, p);
     float depth = fastDepth(center);
 
@@ -30,9 +37,9 @@ void main() {
         vec3 normal = fastUnoct(center.x >> 16);
         float alpha = fastRough(center) * fastRough(center);
         float sum = 0.0, squares = 0.0, weight_sum = 0.0;
-        // REBLUR HistoryFix: radius 4, exclude the central 3x3.
-        for (int y = -4; y <= 4; ++y) {
-            for (int x = -4; x <= 4; ++x) {
+        // Sparse HistoryFix-style neighborhood; exclude the central 3x3.
+        for (int y = -FIREFLY_SAMPLE_RADIUS; y <= FIREFLY_SAMPLE_RADIUS; y += FIREFLY_SAMPLE_STEP) {
+            for (int x = -FIREFLY_SAMPLE_RADIUS; x <= FIREFLY_SAMPLE_RADIUS; x += FIREFLY_SAMPLE_STEP) {
                 if (abs(x) <= 1 && abs(y) <= 1) {
                     continue;
                 }
@@ -70,7 +77,6 @@ void main() {
         if (weight_sum > 0.0) {
             float mean = sum / weight_sum;
             float sigma = ubo.ubo.spatial_fast_firefly_sigma * sqrt(max(squares / weight_sum - mean * mean, 0.0));
-            float luma = fireflyLuma(color.rgb);
             // Scale RGB uniformly: only luminance changes, not chromaticity.
             if (luma > 0.0) {
                 float scale = min(luma, mean + sigma) / luma;

@@ -1,5 +1,6 @@
 #define GLSL
 #include "ray_interop.h"
+#include "firefly_sampling_config.glsl"
 
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0) uniform UBO { UniformBuffer ubo; } ubo;
@@ -46,7 +47,9 @@ void main() {
 
     vec4 signal = imageLoad(FIREFLY_INPUT, p);
 
-    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_FIREFLY_REJECTION) == 0u) {
+    float center = luminance(signal.rgb);
+
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_FIREFLY_REJECTION) == 0u || center <= 0.0) {
         storeSplit(p, signal, 1.0);
         return;
     }
@@ -55,8 +58,8 @@ void main() {
     float sumSquared = 0.0;
     int count = 0;
 
-    for (int y = -4; y <= 4; ++y) {
-        for (int x = -4; x <= 4; ++x) {
+    for (int y = -FIREFLY_SAMPLE_RADIUS; y <= FIREFLY_SAMPLE_RADIUS; y += FIREFLY_SAMPLE_STEP) {
+        for (int x = -FIREFLY_SAMPLE_RADIUS; x <= FIREFLY_SAMPLE_RADIUS; x += FIREFLY_SAMPLE_STEP) {
             if (abs(x) <= 1 && abs(y) <= 1) {
                 continue;
             }
@@ -80,7 +83,6 @@ void main() {
         float mean = sum / float(count);
         float sigma = sqrt(max(sumSquared / float(count) - mean * mean, 0.0));
         float limit = mean + 2.0 * sigma;
-        float center = luminance(signal.rgb);
 
         if (center > limit) {
             scale = limit / center;
