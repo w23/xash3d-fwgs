@@ -23,6 +23,7 @@ layout(set = 0, binding = 10, rgba32f) uniform readonly image2D position_t;
 layout(set = 0, binding = 11, rgba16f) uniform readonly image2D normals_gs;
 layout(set = 0, binding = 12, rgba8) uniform readonly image2D material_rmxx;
 layout(set = 0, binding = 13, rgba8) uniform readonly image2D base_color_a;
+layout(set = 0, binding = 14, rgba32f) uniform readonly image2D geometry_prev_position;
 
 layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_light_poly_diffuse;
 layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_light_poly_specular;
@@ -31,6 +32,13 @@ layout(set = 0, binding = 30, std430) readonly buffer ModelHeaders { ModelHeader
 layout(set = 0, binding = 31, std430) readonly buffer Kusochki { Kusok a[]; } kusochki;
 layout(set = 0, binding = 32, std430) readonly buffer Indices { uint16_t a[]; } indices;
 layout(set = 0, binding = 33, std430) readonly buffer Vertices { Vertex a[]; } vertices;
+
+#if !defined(LIGHT_POLYGON_ANALYTIC) || LIGHT_POLYGON_ANALYTIC
+#define HEITZ_SHADOWS
+layout(set = 0, binding = 22, rgba16f) uniform writeonly image2D out_heitz_poly_analytic_diffuse;
+layout(set = 0, binding = 23, rgba16f) uniform writeonly image2D out_heitz_poly_analytic_specular;
+layout(set = 0, binding = 24, rgba16f) uniform writeonly image2D out_heitz_poly_unshadowed_diffuse;
+#endif
 
 #define RAY_QUERY
 #define LIGHT_POLYGON 1

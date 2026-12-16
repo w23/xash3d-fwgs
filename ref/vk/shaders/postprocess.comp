@@ -1,0 +1,118 @@
+#version 460
+#include "debug.glsl"
+#include "utils.glsl"
+#include "color_spaces.glsl"
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "lighting_mix_modes.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D out_hdr_composed;
+layout(set = 0, binding = 1) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 2, rgba32f) uniform readonly image2D opaque_lighting;
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D emissive;
+layout(set = 0, binding = 6, rgba16f) uniform readonly image2D legacy_blend;
+layout(set = 0, binding = 12, rgba32f) uniform writeonly image2D out_temporal_exposure;
+layout(set = 0, binding = 13, rgba32f) uniform readonly image2D prev_temporal_exposure;
+layout(set = 0, binding = 14, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 15, rgba16f) uniform writeonly image2D out_bloom_a;
+layout(set = 0, binding = 16, rgba16f) uniform readonly image2D translucency;
+layout(set = 0, binding = 17, rgba16f) uniform readonly image2D volume_filtered;
+layout(set = 0, binding = 18, rgba32f) uniform readonly image2D volume_guide;
+layout(set = 0, binding = 19, rgba32f) uniform readonly image2D temporal_volume_guide;
+#include "volumetric_medium.glsl"
+
+vec3 readVolume(ivec2 pixel) {
+    if (!volumeEnabled()) {
+        return vec3(0);
+    }
+    ivec2 size = volumeResolution();
+    vec2 p = (vec2(pixel) + 0.5) / float(ubo.ubo.volumetric_divisor) - 0.5;
+    ivec2 base = ivec2(floor(p));
+    vec2 f = fract(p);
+    vec4 guide = imageLoad(volume_guide, pixel);
+    vec3 result = vec3(0);
+    float sum = 0.0;
+
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            ivec2 tap = clamp(base + ivec2(x, y), ivec2(0), size - 1);
+            float w = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);
+
+            w *= volumeGuideWeight(guide, imageLoad(temporal_volume_guide, tap));
+            result += imageLoad(volume_filtered, tap).rgb * w;
+            sum += w;
+        }
+    }
+    // No matching optical path means a disocclusion/thin edge. Never borrow fog
+    // through an opaque foreground or across a different water volume.
+    return sum > 1e-6 ? result / sum : vec3(0);
+}
+
+vec4 loadExposureTemporalData(ivec2 pix) {
+    return imageLoad(prev_temporal_exposure, pix);
+}
+
+void storeExposureTemporalData(ivec2 pix, vec4 value) {
+    imageStore(out_temporal_exposure, pix, value);
+}
+
+#include "auto_exposure.glsl"
+#include "bloom_config.glsl"
+
+void main() {
+    const ivec2 res = ubo.ubo.res;
+    const ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+
+    if (any(greaterThanEqual(pix, res))) {
+        return;
+    }
+
+    const uint mode = ubo.ubo.debug_display_only;
+    const vec4 opaque = imageLoad(opaque_lighting, pix);
+
+    if (lightingRawDebugView(mode) || lightingLobeDebugView(mode)) {
+        imageStore(out_bloom_a, pix, vec4(0.0));
+        imageStore(out_hdr_composed, pix, lightingRawDebugView(mode) ? opaque : vec4(LINEARtoSRGB(opaque.rgb), 0.0));
+        return;
+    }
+
+    const vec4 legacy = imageLoad(legacy_blend, pix);
+    const vec4 foreground = imageLoad(translucency, pix);
+    const float transmission = 1.0 - foreground.a;
+    const vec3 scattering = readVolume(pix);
+
+    if (mode == DEBUG_DISPLAY_VOLUMETRIC) {
+        imageStore(out_bloom_a, pix, vec4(0));
+        imageStore(out_hdr_composed, pix, vec4(LINEARtoSRGB(scattering * readAutoExposure(res)), 0));
+        return;
+    }
+    const vec3 lighting = foreground.rgb + transmission * opaque.rgb + scattering;
+    const vec3 emission = transmission * imageLoad(emissive, pix).rgb;
+    vec3 colour = (lighting + emission) * legacy.a;
+
+    const float exposure = readAutoExposure(res);
+
+    updateAutoExposureTemporalData(res, pix, colour);
+    colour *= exposure;
+
+    vec3 source = vec3(0.0);
+
+    if (ubo.ubo.bloom_enabled != 0u && bloomDisplay(mode)) {
+        const float emission_weight = imageLoad(position_t, pix).w > 0.0 ? BLOOM_EMISSION_WEIGHT : BLOOM_SKY_WEIGHT;
+
+        source = bloomBrightPass(emission * legacy.a * exposure) * emission_weight +
+                 bloomBrightPass(lighting * legacy.a * exposure) * BLOOM_LIGHTING_WEIGHT;
+    }
+    imageStore(out_bloom_a, pix, vec4(min(source, vec3(65504.0)), 0.0));
+
+    if (mode == DEBUG_DISPLAY_BLOOM_SOURCE) {
+        colour = LINEARtoSRGB(source);
+    } else if (!bloomDisplay(mode) || (mode == DEBUG_DISPLAY_DISABLED && ubo.ubo.bloom_enabled == 0u)) {
+        colour = LINEARtoSRGB(colour) + legacy.rgb;
+    }
+
+    DEBUG_VALIDATE_RANGE_VEC3("postprocess.colour", colour, 0.0, 1e6);
+    imageStore(out_hdr_composed, pix, vec4(colour, 0.0));
+}

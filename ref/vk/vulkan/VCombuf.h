@@ -4,6 +4,9 @@
 #include "std/arrays.h"
 #include "std/profiler.h"
 
+// Both RT pipeline variants may be registered during a live switch.
+#define VK_MAX_GPU_SCOPES 128
+
 typedef struct vk_combuf_s {
 	VkCommandBuffer cmdbuf;
 } vk_combuf_t;
@@ -26,6 +29,7 @@ enum {
 	VCombufScopeFlag_PerfQuery = (1<<0),
 };
 int R_VkCombufScopeBegin(vk_combuf_t*, int scope_id, uint32_t flags);
+int R_VkCombufScopeBeginAtStage(vk_combuf_t*, int scope_id, uint32_t flags, VkPipelineStageFlagBits pipeline_stage);
 void R_VkCombufScopeEnd(vk_combuf_t*, int begin_index, VkPipelineStageFlagBits pipeline_stage);
 
 // Non-null counters enable perf query for the set of counters, NULL+0 -- disable.

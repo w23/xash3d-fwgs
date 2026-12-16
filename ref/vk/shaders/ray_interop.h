@@ -18,6 +18,7 @@
 #define MAX_EMISSIVE_KUSOCHKI 256
 #define uint uint32_t
 #define vec2 vec2_t
+#define vec2 vec2_t
 #define vec3 vec3_t
 #define vec4 vec4_t
 #define mat4 matrix4x4
@@ -52,9 +53,9 @@ struct Vertex {
 	vec3 pos;
 	vec3 prev_pos;
 	vec3 normal;
-	vec3 tangent;
+	vec4 tangent; // xyz: tangent, w: bitangent handedness
 	vec2 gl_tc;
-	vec2 _unused_lm_tc;
+	vec2 lm_tc;
 	uint color;
 };
 
@@ -84,6 +85,19 @@ struct Vertex {
 #define MATERIAL_MODE_DECAL 6
 #define MATERIAL_MODE_COUNT 7
 
+// Engine geometry property independent of optical parameters.
+#define SURFACE_FLAG_LIQUID 1u
+#define WATER_REFRACTION_IOR 1.333
+
+// Last slot is reserved for the runtime test volume.
+#define MAX_FOG_VOLUMES 17
+
+struct FogVolume {
+	vec4 mins_density; // world AABB minimum, extinction per world unit
+	vec4 maxs_g; // world AABB maximum, phase asymmetry
+	vec4 albedo; // linear RGB single-scattering albedo, edge fade width in world units
+};
+
 #define TEX_BASE_SKYBOX 0x0f000000u
 
 struct Material {
@@ -101,16 +115,28 @@ struct Material {
 	float roughness;
 	float metalness;
 	float normal_scale;
-	PAD(1)
+	float refraction_ior;
+
+	float wave_scale;
+	float wave_strength;
+	uint surface_flags;
+	uint tex_ao;
+
+	float ao_strength;
+	uint tex_height;
+	float height_scale;
+	float height_center;
 
 	vec4 base_color;
+	vec4 liquid_fog; // Texture fog RGB and exponential density; zero for non-liquids.
 };
 
 struct ModelHeader {
 	mat4 prev_transform;
 	vec4 color;
 	uint mode;
-	PAD(3)
+	uint lightmap_uv_valid;
+	vec2 lightmap_uv;
 };
 
 struct Kusok {
@@ -138,7 +164,8 @@ struct PointLight {
 
 	// TODO move to either dedicated array, or section of array (by-index type delimiter)
 	uint environment; // Is directional-only environment light
-	PAD(3)
+	uint full_direct; // Flashlights bypass the local-light reservoir.
+	PAD(2)
 };
 
 struct PolygonLight {
@@ -167,6 +194,8 @@ struct LightsMetadata {
 struct LightCluster {
 	uint8_t num_point_lights;
 	uint8_t num_polygons;
+	uint8_t num_near_point_lights;
+	uint8_t num_near_polygons;
 	uint8_t point_lights[MAX_VISIBLE_POINT_LIGHTS];
 	uint8_t polygons[MAX_VISIBLE_SURFACE_LIGHTS];
 };
@@ -191,6 +220,13 @@ struct LightCluster {
 #define DEBUG_DISPLAY_MATERIAL 15
 #define DEBUG_DISPLAY_DIFFUSE 16
 #define DEBUG_DISPLAY_SPECULAR 17
+#define DEBUG_DISPLAY_SHADOW_DIFF 18
+#define DEBUG_DISPLAY_SHADOW_SPEC 19
+#define DEBUG_DISPLAY_SHADOW_SIGMA_DIFF 20
+#define DEBUG_DISPLAY_SHADOW_SIGMA_SPEC 21
+#define DEBUG_DISPLAY_BLOOM_SOURCE 22
+#define DEBUG_DISPLAY_BLOOM 23
+#define DEBUG_DISPLAY_VOLUMETRIC 24
 // add more when needed
 
 #define DEBUG_FLAG_WHITE_FURNACE (1<<0)
@@ -201,9 +237,24 @@ struct LightCluster {
 #define RENDERER_FLAG_DISABLE_GI (1<<3)
 #define RENDERER_FLAG_SPATIAL_RECONSTRUCTION (1<<4)
 
+#define RENDERER_FLAG_DISABLE_REFLECTION (1<<5)
+#define RENDERER_FLAG_DISABLE_LIGHTCACHE_UPDATE (1<<6)
+#define RENDERER_FLAG_GI_POISSON (1<<7)
+#define RENDERER_FLAG_GI_SH_BLUR (1<<8)
+#define RENDERER_FLAG_FIREFLY_REJECTION (1<<9)
+#define RENDERER_FLAG_REFLECTION_RECONSTRUCTION (1<<10)
+
+#define RENDERER_FLAG_GI_SH_TEMPORAL (1<<11)
+#define RENDERER_FLAG_DISABLE_REPROJECTION (1<<12)
+#define RENDERER_FLAG_PROJECTED_SAMPLING (1<<13)
+#define RENDERER_FLAG_RESTIR (1<<14)
+#define RENDERER_FLAG_DISABLE_BLENDING_FOR_BOUNCES (1<<15)
+#define RENDERER_FLAG_AREA_LOD (1<<16)
+
 struct UniformBuffer {
 	mat4 inv_proj, inv_view;
 	mat4 prev_inv_proj, prev_inv_view;
+	mat4 view, proj, prev_view, prev_proj;
 	ivec2 res;
 	float ray_cone_width;
 	uint random_seed;
@@ -214,6 +265,46 @@ struct UniformBuffer {
 	uint debug_flags;
 
 	uint renderer_flags;
+	uint blue_noise_2d_texture;
+	uint bounce_count;
+	uint lightcache_init_frame;
+
+	float auto_exposure_min;
+	float auto_exposure_max;
+	uint bloom_enabled;
+	float time;
+	vec4 fog_color;
+	vec4 fog_params;
+	vec4 sky_fog_params;
+	uint fog_enabled;
+	uint fog_liquid; // Camera fog comes from a liquid rather than global/custom fog.
+	float fog_sky_half_size;
+	uint _fog_padding; // Explicit in GLSL too: following scalars must start at byte 640.
+
+	uint water_volumetric;
+	uint fog_volume_count;
+	uint volumetric_divisor;
+	uint volumetric_steps;
+	uint volumetric_light_samples;
+	float volumetric_history;
+	float volumetric_distance;
+	float water_volume_cone;
+	STRUCT FogVolume fog_volumes[MAX_FOG_VOLUMES];
+	vec4 restir; // Geometric threshold, target roughness floor, confidence ratio, near sampler (1=projected).
+	float restir_restart_probability;
+	uint restir_spatial;
+	float restir_diffuse_radius;
+	float restir_specular_radius_scale;
+	uint restir_temporal;
+	uint restir_candidates;
+	float restir_temporal_reset_threshold;
+	uint spatial_fast;
+	float spatial_fast_radius;
+	float spatial_fast_firefly_sigma;
+	uint spatial_fast_bilateral;
+	uint spatial_sampling_flags; // bit 0: donor permutation, bit 1: temporal Poisson rotation.
+	vec4 area_lod; // x: area/distance squared threshold; y: shadow brightness cutoff; z: disk shadows; w: reserved.
+
 };
 
 #undef PAD
@@ -221,6 +312,7 @@ struct UniformBuffer {
 
 #ifndef GLSL
 #undef uint
+#undef vec2
 #undef vec3
 #undef vec4
 #undef TOKENPASTE

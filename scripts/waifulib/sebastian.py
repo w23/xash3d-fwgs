@@ -9,7 +9,7 @@ def configure(conf):
 
 class sebastian(Task.Task):
 	color = 'CYAN'
-	run_str = '${SEBASTIAN} -o ${TGT} ${SRC} --path ${TGT[0].parent.abspath()}'
+	run_str = '${SEBASTIAN} -o ${TGT} ${SRC} --path ${TGT[0].parent.abspath()} ${MEATPIPE_OPTIONS}'
 	ext_in  = ['.json']
 
 	def keyword(self):
@@ -22,21 +22,26 @@ class sebastian(Task.Task):
 		node = self.inputs[0]
 		out = self.outputs[0]
 
-		cmd = env.SEBASTIAN + [node.abspath(), '--path', out.parent.abspath(), '--depend', '-']
+		cmd = env.SEBASTIAN + [node.abspath(), '--path', out.parent.abspath(), '--depend', '-'] + env.MEATPIPE_OPTIONS
 		output = bld.cmd_and_log(cmd, cwd = self.get_cwd(), env = env.env or None, quiet = True)
 
 		deps = json.loads(output)
 		ndeps = [bld.path.find_resource(str(dep)) for dep in deps]
 		script_index = 1 if env.DEST_OS == 'win32' else 0
 		ndeps.append(bld.path.find_resource(os.path.relpath(env.SEBASTIAN[script_index])))
+		planner = os.path.join(os.path.dirname(env.SEBASTIAN[script_index]), 'meatpipe_images.py')
+		ndeps.append(bld.path.find_resource(os.path.relpath(planner)))
 
 		return (ndeps, [])
 
 @TaskGen.extension('.json')
 def process_meatpipe(self, src):
-	tsk = self.create_task('sebastian', src, src.change_ext('.meat'))
-
 	inst_to = getattr(self, 'install_path', None)
-	if inst_to:
-		self.add_install_files(install_to=inst_to,
-			install_from=tsk.outputs[:], chmod=Utils.O755, task=tsk)
+	for variant, suffix in getattr(self, 'meatpipe_variants', [(None, '')]):
+		tsk = self.create_task('sebastian', src, src.change_ext(suffix + '.meat'))
+		if variant:
+			tsk.env = self.env.derive()
+			tsk.env.MEATPIPE_OPTIONS = ['--variant', variant]
+		if inst_to:
+			self.add_install_files(install_to=inst_to,
+				install_from=tsk.outputs[:], chmod=Utils.O755, task=tsk)

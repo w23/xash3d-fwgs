@@ -33,6 +33,8 @@ vec4 sampleTexture(uint tex_index, vec2 uv, vec4 uv_lods) {
 	return textureGrad(textures[nonuniformEXT(tex_index)], uv, uv_lods.xy, uv_lods.zw);
 }
 
+#include "relief_mapping.glsl"
+
 void main() {
 	Geometry geom = readHitGeometry(bary, ubo.ubo.ray_cone_width);
 
@@ -40,6 +42,22 @@ void main() {
 	payload.prev_pos_t = vec4(geom.prev_pos, 0.);
 
 	const Kusok kusok = getKusok(geom.kusok_index);
+
+	if (kusok.material.tex_base_color != TEX_BASE_SKYBOX) {
+		geom.uv = reliefMappingUV(kusok.material, geom);
+	}
+
+	float ao = 1.0;
+
+	if (kusok.material.tex_ao > 0u) {
+		const float texture_ao = sampleTexture(
+			kusok.material.tex_ao, geom.uv, geom.uv_lods).r;
+
+		ao = mix(1.0, texture_ao, kusok.material.ao_strength);
+	}
+
+	payload.material_rmxx.b = ao;
+	payload.material_rmxx.a = 0.0;
 
 	if (kusok.material.tex_base_color == TEX_BASE_SKYBOX) {
 		payload.emissive.rgb = sampleSkybox(gl_WorldRayDirectionEXT);
@@ -51,10 +69,10 @@ void main() {
 		payload.material_rmxx.g = sampleTexture(kusok.material.tex_metalness, geom.uv, geom.uv_lods).r * kusok.material.metalness;
 
 		const uint tex_normal = kusok.material.tex_normalmap;
-		vec3 T = geom.tangent;
+		vec3 T = geom.tangent.xyz;
 		if (tex_normal > 0 && dot(T,T) > .5) {
 			T = normalize(T - dot(T, geom.normal_shading) * geom.normal_shading);
-			const vec3 B = normalize(cross(geom.normal_shading, T));
+			const vec3 B = (geom.tangent.w < 0. ? -1. : 1.) * normalize(cross(geom.normal_shading, T));
 			const mat3 TBN = mat3(T, B, geom.normal_shading);
 			const vec3 tnorm = sampleTexture(tex_normal, geom.uv, geom.uv_lods).xyz * 2. - 1.; // TODO is this sampling correct for normal data?
 			geom.normal_shading = normalize(TBN * tnorm);

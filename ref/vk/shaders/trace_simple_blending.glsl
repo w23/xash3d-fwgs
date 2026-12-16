@@ -3,10 +3,10 @@
 
 #include "debug.glsl"
 
-// Traces geometry with simple blending. Simple means that it's only additive or mix/coverage, and it doesn't participate in lighting, and it doesn't reflect/refract rays.
+// Traces additive and mix/coverage geometry along a ray segment.
 // Done in sRGB-γ space for legacy-look reasons.
 // Returns vec4(emissive_srgb.rgb, revealage)
-vec4 traceLegacyBlending(vec3 pos, vec3 dir, float L) {
+vec4 traceLegacyBlending(vec3 pos, vec3 dir, float L, bool soft_depth) {
 	const float kGlowSoftOvershoot = 16.;
 	vec3 emissive = vec3(0.);
 
@@ -29,7 +29,7 @@ vec4 traceLegacyBlending(vec3 pos, vec3 dir, float L) {
 		//| gl_RayFlagsSkipClosestHitShaderEXT
 		| gl_RayFlagsNoOpaqueEXT // force all to be non-opaque
 		;
-	rayQueryInitializeEXT(rq, tlas, flags, GEOMETRY_BIT_BLEND, pos, 0., dir, L + kGlowSoftOvershoot);
+	rayQueryInitializeEXT(rq, tlas, flags, GEOMETRY_BIT_BLEND, pos, 0., dir, soft_depth ? L + kGlowSoftOvershoot : L);
 	while (rayQueryProceedEXT(rq)) {
 		const MiniGeometry geom = readCandidateMiniGeometry(rq);
 		const int model_index = rayQueryGetIntersectionInstanceIdEXT(rq, false);
@@ -81,8 +81,8 @@ vec4 traceLegacyBlending(vec3 pos, vec3 dir, float L) {
 		vec3 color = mm_color.rgb * texture_color.rgb * geom.vertex_color_srgb.rgb * alpha;
 
 #ifdef GLOBAL_SOFT_DEPTH
-		const float overshoot_factor = smoothstep(glow_soft_overshoot, 0., overshoot);
-		color *= overshoot_factor;
+		if (soft_depth && overshoot > 0.)
+			color *= glow_soft_overshoot > overshoot ? 1. - smoothstep(0., glow_soft_overshoot, overshoot) : 0.;
 #endif
 
 		if (model.mode == MATERIAL_MODE_BLEND_GLOW) {
@@ -145,6 +145,26 @@ vec4 traceLegacyBlending(vec3 pos, vec3 dir, float L) {
 	DEBUG_VALIDATE_RANGE(revealage, 0., 1.);
 
 	return vec4(emissive, revealage);
+}
+
+vec4 traceLegacyBlending(vec3 pos, vec3 dir, float L) {
+	return traceLegacyBlending(pos, dir, L, true);
+}
+
+// Secondary lighting is accumulated in linear HDR, with legacy coverage retained.
+vec4 traceBounceBlending(vec3 pos, vec3 dir, float distance, float roughness) {
+	if ((ubo.ubo.debug_flags & DEBUG_FLAG_WHITE_FURNACE) != 0u) {
+		return vec4(0., 0., 0., 1.);
+	}
+	if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_BLENDING_FOR_BOUNCES) != 0u && roughness > 0.05) {
+		return vec4(0., 0., 0., 1.);
+	}
+	return SRGBtoLINEAR(traceLegacyBlending(pos, dir, distance, false));
+}
+
+vec4 traceBounceBlending(vec3 pos, vec3 dir, float distance) {
+	// Diffuse transport has no sharp specular lobe to preserve.
+	return traceBounceBlending(pos, dir, distance, 1.0);
 }
 
 #endif //ifndef TRACE_SIMPLE_BLENDING_GLSL_INCLUDED

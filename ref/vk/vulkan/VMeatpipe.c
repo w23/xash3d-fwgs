@@ -1,4 +1,5 @@
 #include "VMeatpipe.h"
+#include "VMeatpipeHistory.h"
 
 #include "VPipeline.h"
 #include "VResource.h"
@@ -14,6 +15,18 @@
 
 #define CHAR4UINT(a,b,c,d) (((d)<<24)|((c)<<16)|((b)<<8)|(a))
 static const uint32_t k_meatpipe_magic = CHAR4UINT('M', 'E', 'A', 'T');
+static const uint32_t k_meatpipe_extent_magic = CHAR4UINT('M', 'E', 'A', '2');
+static const uint32_t k_meatpipe_history_magic = CHAR4UINT('M', 'E', 'A', '3');
+
+typedef struct {
+	uint32_t divisors[2], sizes[2];
+} vk_meatpipe_extent_t;
+
+static const vk_meatpipe_extent_t k_full_extent = {{1, 1}, {1, 1}};
+
+static int extentAxis(int frame, uint32_t divisor, uint32_t size) {
+	return divisor ? (frame / divisor + (frame % divisor != 0)) * size : size;
+}
 
 enum {
 	MEATPIPE_RES_WRITE = (1<<0),
@@ -33,6 +46,8 @@ typedef struct {
 	// Index+1 of resource image to read data from if this resource is a "previous frame" contents of another one.
 	// Value of zero means that it is a standalone resource. The real index is the value - 1.
 	int prev_frame_index_plus_1;
+	vk_meatpipe_extent_t extent;
+	qboolean single_history;
 } vk_meatpipe_resource_t;
 
 struct vk_meatpipe_pass_s;
@@ -52,11 +67,19 @@ typedef struct vk_meatpipe_s {
 } vk_meatpipe_t;
 
 struct ray_pass_s;
+typedef struct {
+	uint32_t source, snapshot;
+} vk_meatpipe_history_copy_t;
+
 typedef struct vk_meatpipe_pass_s {
 	struct ray_pass_s* pass;
 	int write_from;
 	int resource_count;
 	int *resource_map;
+	uint64_t read_write_bindings;
+	vk_meatpipe_extent_t extent;
+	uint32_t copies_count;
+	vk_meatpipe_history_copy_t *copies;
 } vk_meatpipe_pass_t;
 
 typedef struct cursor_t {
@@ -67,6 +90,8 @@ typedef struct cursor_t {
 
 typedef struct load_context_t {
 	cursor_t cur;
+	qboolean has_extents;
+	qboolean has_history_copies;
 
 	int shaders_count;
 	VkShaderModule *shaders;
@@ -109,6 +134,25 @@ static uint32_t curReadU32(cursor_t *cur) {
 	uint32_t ret;
 	memcpy(&ret, src, sizeof(uint32_t));
 	return ret;
+}
+
+static qboolean readExtent(load_context_t *ctx, vk_meatpipe_extent_t *extent) {
+	*extent = k_full_extent;
+	if (!ctx->has_extents)
+		return true;
+
+	for (int i = 0; i < 2; ++i)
+		extent->divisors[i] = curReadU32(&ctx->cur);
+	for (int i = 0; i < 2; ++i)
+		extent->sizes[i] = curReadU32(&ctx->cur);
+
+	for (int i = 0; i < 2; ++i) {
+		if (ctx->cur.error || extent->divisors[i] > 65535 || !extent->sizes[i] || extent->sizes[i] > 65535) {
+			ERR("Invalid image or dispatch extent");
+			return false;
+		}
+	}
+	return true;
 }
 
 #define READ_U32(errmsg, ...) \
@@ -232,6 +276,7 @@ static qboolean readBindings(load_context_t *ctx, VkDescriptorSetLayoutBinding *
 
 #define BINDING_WRITE_BIT 0x80000000u
 #define BINDING_CREATE_BIT 0x40000000u
+#define BINDING_READ_WRITE_BIT 0x20000000u
 		const qboolean write = !!(header & BINDING_WRITE_BIT);
 		const qboolean create = !!(header & BINDING_CREATE_BIT);
 		const uint32_t descriptor_set = (header >> 8) & 0xffu;
@@ -257,6 +302,8 @@ static qboolean readBindings(load_context_t *ctx, VkDescriptorSetLayoutBinding *
 		};
 
 		pass->resource_map[i] = res_index;
+		if (write && (header & BINDING_READ_WRITE_BIT))
+			pass->read_write_bindings |= UINT64_C(1) << i;
 
 		if (write)
 			res->flags |= MEATPIPE_RES_WRITE;
@@ -280,6 +327,59 @@ finalize:
 	return false;
 }
 
+static void destroyPass(vk_meatpipe_pass_t *pass) {
+	if (pass->pass)
+		RayPassDestroy(pass->pass);
+	if (pass->resource_map)
+		Mem_Free(pass->resource_map);
+	if (pass->copies)
+		Mem_Free(pass->copies);
+}
+
+static qboolean readHistoryCopies(load_context_t *ctx, vk_meatpipe_pass_t *pass) {
+	if (!ctx->has_history_copies)
+		return true;
+
+	const uint32_t count = READ_U32("Couldn't read history copy count");
+	if (count > MAX_BINDINGS) {
+		ERR("Too many history copies (%u), max: %d", count, MAX_BINDINGS);
+		return false;
+	}
+
+	vk_meatpipe_history_copy_t copies[MAX_BINDINGS];
+	for (uint32_t i = 0; i < count; ++i) {
+		const uint32_t source = READ_U32("Couldn't read history copy source");
+		const uint32_t snapshot = READ_U32("Couldn't read history copy snapshot");
+		if (source >= ctx->meatpipe.resources_count || snapshot >= ctx->meatpipe.resources_count) {
+			ERR("History copy has an invalid resource index");
+			return false;
+		}
+
+		const vk_meatpipe_resource_t *from = ctx->meatpipe.resources + source;
+		vk_meatpipe_resource_t *to = ctx->meatpipe.resources + snapshot;
+		if (!from->single_history || to->single_history || to->prev_frame_index_plus_1 ||
+			to->descriptor_type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || to->count != 1 ||
+			from->image_format != to->image_format ||
+			memcmp(&from->extent, &to->extent, sizeof(from->extent)) != 0) {
+			ERR("Incompatible history copy from %s to %s", from->name, to->name);
+			return false;
+		}
+
+		to->flags |= MEATPIPE_RES_WRITE | MEATPIPE_RES_CREATE;
+		copies[i] = (vk_meatpipe_history_copy_t){source, snapshot};
+	}
+
+	if (count) {
+		const size_t bytes = count * sizeof(copies[0]);
+		pass->copies = Mem_Malloc(vk_core.pool, bytes);
+		memcpy(pass->copies, copies, bytes);
+		pass->copies_count = count;
+	}
+	return true;
+finalize:
+	return false;
+}
+
 static qboolean readAndCreatePass(load_context_t *ctx, int i) {
 	VkDescriptorSetLayoutBinding bindings[MAX_BINDINGS];
 	ray_pass_layout_t layout = {
@@ -297,9 +397,12 @@ static qboolean readAndCreatePass(load_context_t *ctx, int i) {
 
 	DEBUG("%d: loading pipeline %s", i, name);
 
+	if (!readExtent(ctx, &pass->extent) || !readHistoryCopies(ctx, pass))
+		goto finalize;
+
 	if (!readBindings(ctx, bindings, pass)) {
 		ERR("Couldn't read bindings for pipeline %s", name);
-		return false;
+		goto finalize;
 	}
 
 	layout.bindings_count = pass->resource_count;
@@ -323,8 +426,7 @@ static qboolean readAndCreatePass(load_context_t *ctx, int i) {
 		return true;
 
 finalize:
-	if (pass->resource_map)
-		Mem_Free(pass->resource_map);
+	destroyPass(pass);
 	return false;
 }
 
@@ -346,6 +448,17 @@ static qboolean readResources(load_context_t *ctx) {
 		if (is_image) {
 			res->image_format = READ_U32("Couldn't read image format for res %d:%s", i, res->name);
 			res->prev_frame_index_plus_1 = READ_U32("Couldn't read resource %d:%s previous frame index", i, res->name);
+			if (!readExtent(ctx, &res->extent))
+				return false;
+			if (ctx->has_history_copies) {
+				const uint32_t single = READ_U32("Couldn't read history flag for %s", res->name);
+				if (single > 1 || (single && (res->descriptor_type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+					res->count != 1 || res->prev_frame_index_plus_1))) {
+					ERR("Invalid single history image %s", res->name);
+					return false;
+				}
+				res->single_history = !!single;
+			}
 		}
 
 		DEBUG("Resource %d:%s = %08x is_image=%d image_format=%08x count=%d",
@@ -403,7 +516,9 @@ vk_meatpipe_t* R_VkMeatpipeCreateFromFile(const char *filename) {
 	{
 		const uint32_t magic = READ_U32("Couldn't read magic");
 
-		if (magic != k_meatpipe_magic) {
+		ctx->has_history_copies = magic == k_meatpipe_history_magic;
+		ctx->has_extents = magic == k_meatpipe_extent_magic || ctx->has_history_copies;
+		if (magic != k_meatpipe_magic && !ctx->has_extents) {
 			ERR("Meatpipe magic invalid for \"%s\": got %08x expected %08x", filename, magic, k_meatpipe_magic);
 			goto finalize;
 		}
@@ -419,10 +534,9 @@ vk_meatpipe_t* R_VkMeatpipeCreateFromFile(const char *filename) {
 	ctx->meatpipe.passes = Mem_Malloc(vk_core.pool, sizeof(ctx->meatpipe.passes[0]) * ctx->meatpipe.passes_count);
 	for (int i = 0; i < ctx->meatpipe.passes_count; ++i) {
 		if (!readAndCreatePass(ctx, i)) {
-			for (int j = 0; j < i; ++j) {
-				RayPassDestroy(ctx->meatpipe.passes[j].pass);
-				Mem_Free(ctx->meatpipe.passes[j].resource_map);
-			}
+			for (int j = 0; j < i; ++j)
+				destroyPass(ctx->meatpipe.passes + j);
+			Mem_Free(ctx->meatpipe.passes);
 			goto finalize;
 		}
 	}
@@ -470,11 +584,8 @@ void R_VkMeatpipeDestroy(vk_meatpipe_t *mp) {
 		Mem_Free(mp->acquired_resources);
 	}
 
-	for (int i = 0; i < mp->passes_count; ++i) {
-		vk_meatpipe_pass_t *pass = mp->passes + i;
-		RayPassDestroy(pass->pass);
-		Mem_Free(pass->resource_map);
-	}
+	for (int i = 0; i < mp->passes_count; ++i)
+		destroyPass(mp->passes + i);
 
 	Mem_Free(mp->passes);
 	Mem_Free(mp->resources);
@@ -546,8 +657,8 @@ static rt_resource_t *createStorageImageResource(const vk_meatpipe_resource_t *c
 
 	const qboolean is_compatible = (res->image.image != VK_NULL_HANDLE)
 		&& (mr->image_format == res->image.format)
-		&& (max_width <= res->image.width)
-		&& (max_height <= res->image.height);
+		&& (max_width == res->image.width)
+		&& (max_height == res->image.height);
 
 	if (!is_compatible) {
 		if (res->image.image != VK_NULL_HANDLE)
@@ -610,9 +721,16 @@ int R_VkMeatpipeAcquireResources(struct vk_meatpipe_s *meatpipe, int max_width, 
 		const qboolean output = Q_strcmp("dest", mr->name) == 0;
 
 		const qboolean create = !!(mr->flags & MEATPIPE_RES_CREATE);
+		const vk_meatpipe_extent_t *const extent = &mr->extent;
+		if (mr->single_history && !create) {
+			ERR("Single history image %s has no producer", mr->name);
+			goto fail;
+		}
 
 		rt_resource_t *const res = create
-			? createStorageImageResource(mr, &fake_producer, max_width, max_height)
+			? createStorageImageResource(mr, &fake_producer,
+				extentAxis(max_width, extent->divisors[0], extent->sizes[0]),
+				extentAxis(max_height, extent->divisors[1], extent->sizes[1]))
 			: R_VkResourceFindByName(mr->name);
 
 		if (!res) {
@@ -642,7 +760,7 @@ int R_VkMeatpipeAcquireResources(struct vk_meatpipe_s *meatpipe, int max_width, 
 	// Validate prev frame ping pong links
 	for (int i = 0; i < meatpipe->resources_count; ++i) {
 		const vk_meatpipe_resource_t *mr = meatpipe->resources + i;
-		if (mr->prev_frame_index_plus_1 <= 0)
+		if (!mr->prev_frame_index_plus_1)
 			continue;
 
 		if (mr->descriptor_type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
@@ -654,24 +772,20 @@ int R_VkMeatpipeAcquireResources(struct vk_meatpipe_s *meatpipe, int max_width, 
 			goto fail;
 		}
 
-		// TODO check, don't crash
-		ASSERT(mr->prev_frame_index_plus_1 < meatpipe->resources_count);
-
-		rt_resource_t *const res = R_VkResourceFindByName(mr->name);
-		ASSERT(res);
-		ASSERT(res->type == mr->descriptor_type);
-
-		const vk_meatpipe_resource_t *pr = meatpipe->resources + (mr->prev_frame_index_plus_1 - 1);
-		if (mr->descriptor_type != pr->descriptor_type) {
-			ERR("Current and previous resource typed don't match");
+		if (mr->prev_frame_index_plus_1 < 0 || mr->prev_frame_index_plus_1 > meatpipe->resources_count ||
+			mr->prev_frame_index_plus_1 == i + 1) {
+			ERR("Invalid history link for %s", mr->name);
 			goto fail;
 		}
 
-		rt_resource_t *const prev = R_VkResourceFindByName(pr->name);
-		ASSERT(prev);
-		ASSERT(prev->type == pr->descriptor_type);
-
-		// TODO check for image compatibility
+		const vk_meatpipe_resource_t *pr = meatpipe->resources + (mr->prev_frame_index_plus_1 - 1);
+		if (!(pr->flags & MEATPIPE_RES_CREATE) || !(mr->flags & MEATPIPE_RES_CREATE) ||
+			pr->prev_frame_index_plus_1 || pr->single_history || mr->descriptor_type != pr->descriptor_type ||
+			mr->image_format != pr->image_format ||
+			memcmp(&mr->extent, &pr->extent, sizeof(mr->extent)) != 0) {
+			ERR("Incompatible history images %s and %s", mr->name, pr->name);
+			goto fail;
+		}
 	}
 
 	// Loading successful
@@ -704,48 +818,48 @@ fail:
 	return 0;
 }
 
-static void swapPingPongImages(vk_meatpipe_t *meatpipe, vk_combuf_t* combuf, qboolean discontinuity) {
-	// TODO special rt_resource_t ping-pong subclass
-	// Transfer previous frames before they had a chance of their resource-barrier metadata overwritten (as there's no guaranteed order for them)
-	// Assumes resources were validated already
-	for (int i = 0; i < meatpipe->resources_count; ++i) {
-		const vk_meatpipe_resource_t *mr = meatpipe->resources + i;
-		if (mr->prev_frame_index_plus_1 <= 0)
+static r_vk_image_t *meatpipeImage(const vk_meatpipe_t *mp, uint32_t index) {
+	vk_resource_storage_image_t *res = (void*)mp->acquired_resources[index];
+	return &res->image;
+}
+
+static void prepareHistoryImages(vk_meatpipe_t *mp, vk_combuf_t *combuf, qboolean discontinuity) {
+	for (int i = 0; i < mp->resources_count; ++i) {
+		const vk_meatpipe_resource_t *mr = mp->resources + i;
+		if (!mr->single_history && !mr->prev_frame_index_plus_1)
 			continue;
 
-		vk_resource_storage_image_t *const write = (void*)meatpipe->acquired_resources[i];
-		vk_resource_storage_image_t *const read = (void*)meatpipe->acquired_resources[mr->prev_frame_index_plus_1 - 1];
+		r_vk_image_t *current = mr->single_history ? NULL : meatpipeImage(mp, mr->prev_frame_index_plus_1 - 1);
+		R_VkMeatpipePrepareHistory(mr->name, meatpipeImage(mp, i), current, combuf, discontinuity);
+	}
+}
 
-		// Swap images
-		const r_vk_image_t tmp_img = write->image;
-		write->image = read->image;
-		read->image = tmp_img;
-
-		// If there was no initial state, prepare it. (this should happen only for the first frame)
-		if (discontinuity || read->image.sync.write.stage == 0) {
-			// TODO is there a better way? Can image be cleared w/o explicit clear op?
-			WARN("discontinuity: %s", read->header.name);
-			R_VkImageClear( &read->image, combuf, NULL );
-		}
+static void copyPassHistory(const vk_meatpipe_t *mp, const vk_meatpipe_pass_t *pass, vk_combuf_t *combuf) {
+	for (uint32_t i = 0; i < pass->copies_count; ++i) {
+		const vk_meatpipe_history_copy_t *copy = pass->copies + i;
+		R_VkMeatpipeCopyHistory(meatpipeImage(mp, copy->source), meatpipeImage(mp, copy->snapshot), combuf);
 	}
 }
 
 struct r_vk_image_s* R_VkMeatpipeDispatch(struct vk_meatpipe_s *meatpipe, vk_meatpipe_dispatch_t args) {
 	APROF_SCOPE_DECLARE_BEGIN(dispatch, __FUNCTION__);
 
-	swapPingPongImages(meatpipe, args.combuf, args.is_discontinuous);
+	prepareHistoryImages(meatpipe, args.combuf, args.is_discontinuous);
 
 	const vk_meatpipe_t *const mp = meatpipe;
 	for (int i = 0; i < mp->passes_count; ++i) {
 		const struct vk_meatpipe_pass_s *pass = meatpipe->passes + i;
+		const vk_meatpipe_extent_t *const extent = &pass->extent;
+		copyPassHistory(mp, pass, args.combuf);
 		RayPassPerform(pass->pass, args.combuf,
 			(ray_pass_perform_args_t){
 				.frame_sequence = args.frame_sequence,
 				.frame_set_slot = args.frame_set_slot,
-				.width = args.width,
-				.height = args.height,
+				.width = extentAxis(args.width, extent->divisors[0], extent->sizes[0]),
+				.height = extentAxis(args.height, extent->divisors[1], extent->sizes[1]),
 				.resources = meatpipe->acquired_resources,
 				.resources_map = pass->resource_map,
+				.read_write_bindings = pass->read_write_bindings,
 			}
 		);
 	}

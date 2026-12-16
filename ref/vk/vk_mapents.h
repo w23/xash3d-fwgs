@@ -56,6 +56,7 @@ typedef enum {
 	FuncAny,
 	Ignored,
 	Xvk_Target,
+	Xvk_FogVolume,
 } class_name_e;
 
 #define MAX_INT_ARRAY_SIZE 64
@@ -180,6 +181,14 @@ typedef struct {
 	} smoothing;
 
 	qboolean remove_all_sky_surfaces;
+
+	// Independent of the legacy 32-bit property mask: volume keys have their own schema.
+#define MAX_MAP_FOG_VOLUMES 16
+	int fog_volume_count;
+	struct {
+		vec3_t mins, maxs, albedo;
+		float density, anisotropy, fade;
+	} fog_volumes[MAX_MAP_FOG_VOLUMES];
 } xvk_map_entities_t;
 
 // TODO expose a bunch of things here as funtions, not as internal structures

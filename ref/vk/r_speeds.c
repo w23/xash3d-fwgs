@@ -12,7 +12,7 @@
 #include "xash3d_mathlib.h" // Q_min
 #include <limits.h>
 
-#define MAX_GPU_SCOPES 64
+#define MAX_GPU_SCOPES VK_MAX_GPU_SCOPES
 
 #define MAX_SPEEDS_MESSAGE (1024)
 #define MAX_SPEEDS_METRICS (512)

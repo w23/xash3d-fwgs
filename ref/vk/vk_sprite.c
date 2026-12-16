@@ -86,6 +86,9 @@ static qboolean createQuadModel(void) {
 	Vector4Set(dst_vtx[3].color, 255, 255, 255, 255);
 	VectorCopy(v_normal, dst_vtx[3].normal);
 
+	for (int i = 0; i < 4; ++i)
+		dst_vtx[i].tangent[3] = 1.f;
+
 	dst_idx[0] = 0;
 	dst_idx[1] = 1;
 	dst_idx[2] = 2;

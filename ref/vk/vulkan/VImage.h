@@ -52,6 +52,8 @@ void R_VkImageDestroy(r_vk_image_t *img);
 
 struct vk_combuf_s;
 void R_VkImageClear(r_vk_image_t *img, struct vk_combuf_s* combuf, const VkClearColorValue*);
+void R_VkImageClearInLayout(r_vk_image_t *img, struct vk_combuf_s *combuf,
+	const VkClearColorValue *value, VkImageLayout layout);
 
 typedef struct {
 	struct {

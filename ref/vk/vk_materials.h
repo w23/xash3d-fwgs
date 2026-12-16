@@ -21,11 +21,19 @@ typedef struct r_vk_material_s {
 	int tex_roughness;
 	int tex_metalness;
 	int tex_normalmap;
+	int tex_ao;
+	int tex_height;
 
 	vec4_t base_color;
 	float roughness;
 	float metalness;
 	float normal_scale;
+	float ao_strength;
+	float height_scale; // Full relief height in world units; zero disables relief mapping.
+	float height_center;
+	float refraction_ior; // 0: vanilla alpha blending; >=1: physical reflection/transmission.
+	float wave_scale;
+	float wave_strength;
 } r_vk_material_t;
 
 typedef struct { int index; } r_vk_material_ref_t;

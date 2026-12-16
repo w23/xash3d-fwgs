@@ -1,0 +1,5 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define PROJECTED_ATROUS_STEP 1
+#define PROJECTED_ATROUS_A_TO_B
+#include "projected_direct_atrous.glsl"

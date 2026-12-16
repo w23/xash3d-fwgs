@@ -27,6 +27,9 @@
 #include <memory.h>
 #include <stdlib.h>
 
+static vec2_t studio_lightmap_uv;
+static qboolean studio_lightmap_uv_valid;
+
 #define MODULE_NAME "studio"
 #define LOG_MODULE studio
 
@@ -94,6 +97,7 @@ typedef struct
 	sortedmesh_t	meshes[MAXSTUDIOMESHES];	// sorted meshes
 	vec3_t		verts[MAXSTUDIOVERTS];
 	vec3_t		norms[MAXSTUDIOVERTS];
+	vec3_t		modelnorms[MAXSTUDIOVERTS];	// transformed normals indexed by model normal
 	vec3_t tangents[MAXSTUDIOVERTS];
 
 	// lighting state
@@ -1105,6 +1109,7 @@ static int R_StudioCheckBBox( void )
 
 static void R_StudioDynamicLight( cl_entity_t *ent, alight_t *plight )
 {
+	studio_lightmap_uv_valid = false;
 	// copied from R_EntityDynamicLight in ref/common/ref_light.c
 	// local copy is required because ref/common uses different renderer globals
 	movevars_t	*mv = MOVEVARS;
@@ -1178,7 +1183,13 @@ static void R_StudioDynamicLight( cl_entity_t *ent, alight_t *plight )
 		VectorScale( lightDir, 2048.0f, vecEnd );
 		VectorAdd( vecEnd, vecSrc, vecEnd );
 
-		light = R_LightVec( vecSrc, vecEnd, g_studio.lightspot, g_studio.lightvec );
+		const msurface_t *light_surface = NULL;
+		vec3_t light_hit;
+		light = R_LightVecSurface(vecSrc, vecEnd, g_studio.lightspot, g_studio.lightvec, &light_surface, light_hit);
+		if (light_surface && light_surface->samples && light_surface->lightmaptexturenum == 0) {
+			R_LightmapCoord(light_hit, light_surface, gEngine.Mod_SampleSizeForFace(light_surface), studio_lightmap_uv);
+			studio_lightmap_uv_valid = true;
+		}
 
 		if( VectorIsNull( g_studio.lightvec ))
 		{
@@ -1745,24 +1756,25 @@ static void buildSubmodelMeshGeometry( build_submodel_mesh_t args ) {
 		for(int j = 0; j < vertices ; ++j, ++dst_vtx, args.ptricmds += 4 )
 		{
 			const int vi = args.ptricmds[0];
+			const int ni = args.ptricmds[1];
 			*dst_vtx = (vk_vertex_t){0};
 
 			VectorCopy(g_studio.verts[vi], dst_vtx->pos);
 			VectorCopy(args.prev_verts[vi], dst_vtx->prev_pos);
 
-			VectorCopy(g_studio.norms[vi], dst_vtx->normal);
+			VectorCopy(g_studio.modelnorms[ni], dst_vtx->normal);
 
 			{
-				const float normal_len2 = DotProduct(g_studio.norms[vi], g_studio.norms[vi]);
+				const float normal_len2 = DotProduct(g_studio.modelnorms[ni], g_studio.modelnorms[ni]);
 				if (normal_len2 < .9f) {
 					ERROR_THROTTLED(10,
-						"model=%s bodypart=%d vert=%d+%d=%d vi=%d normal=(%f,%f,%f) INVALID len2=%f",
+						"model=%s bodypart=%d vert=%d+%d=%d vi=%d ni=%d normal=(%f,%f,%f) INVALID len2=%f",
 						g_studio_current.entmodel->studio_header->name,
 						g_studio_current.bodypart_index,
-						j, vertex_offset, j + vertex_offset, vi,
-						g_studio.norms[vi][0],
-						g_studio.norms[vi][1],
-						g_studio.norms[vi][2],
+						j, vertex_offset, j + vertex_offset, vi, ni,
+						g_studio.modelnorms[ni][0],
+						g_studio.modelnorms[ni][1],
+						g_studio.modelnorms[ni][2],
 						normal_len2
 					);
 				}
@@ -1770,6 +1782,7 @@ static void buildSubmodelMeshGeometry( build_submodel_mesh_t args ) {
 
 
 			VectorCopy(g_studio.tangents[vi], dst_vtx->tangent);
+			dst_vtx->tangent[3] = 1.f;
 			dst_vtx->lm_tc[0] = dst_vtx->lm_tc[1] = 0.f;
 
 			if (FBitSet( args.face_flags, STUDIO_NF_CHROME ))
@@ -1986,7 +1999,8 @@ static void buildStudioSubmodelGeometry(build_submodel_geometry_t args) {
 
 			vec3_t v;
 			Matrix3x4_VectorRotate( skinMat, pstudionorms[i], v);
-			Matrix3x4_VectorRotate( rotationmatrix_inv, v, g_studio.norms[i] );
+			Matrix3x4_VectorRotate( rotationmatrix_inv, v, g_studio.modelnorms[i] );
+			VectorNormalize( g_studio.modelnorms[i] );
 		}
 	}
 	else
@@ -1997,6 +2011,14 @@ static void buildStudioSubmodelGeometry(build_submodel_geometry_t args) {
 			Matrix3x4_VectorTransform( g_studio.bonestransform[pvertbone[i]], pstudioverts[i], v);
 			Matrix3x4_VectorTransform( rotationmatrix_inv, v, g_studio.verts[i] );
 			R_LightStrength( pvertbone[i], pstudioverts[i], g_studio.lightpos[i] );
+		}
+
+		for( int i = 0; i < m_pSubModel->numnorms; i++ )
+		{
+			vec3_t v;
+			Matrix3x4_VectorRotate( g_studio.bonestransform[pnormbone[i]], pstudionorms[i], v );
+			Matrix3x4_VectorRotate( rotationmatrix_inv, v, g_studio.modelnorms[i] );
+			VectorNormalize( g_studio.modelnorms[i] );
 		}
 	}
 
@@ -2391,6 +2413,7 @@ static void R_StudioDrawPoints( void ) {
 		.color = &color,
 		.transform = &g_studio_current.entmodel->transform,
 		.prev_transform = &g_studio_current.entmodel->prev_transform,
+		.lightmap_uv = studio_lightmap_uv_valid ? &studio_lightmap_uv : NULL,
 		.override = {
 			.material = NULL,
 			.old_texture = -1,
@@ -2599,6 +2622,9 @@ static void R_StudioSetupRenderer( int rendermode )
 	if( rendermode > kRenderTransAdd ) rendermode = 0;
 	g_studio.rendermode = bound( 0, rendermode, kRenderTransAdd );
 
+	if( g_studio.rendermode == kRenderTransAdd || g_studio.rendermode == kRenderGlow )
+		R_AllowFog( false );
+
 	/* FIXME VK
 	pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
 	pglDisable( GL_ALPHA_TEST );
@@ -2618,6 +2644,9 @@ static void R_StudioSetupRenderer( int rendermode )
 
 static void R_StudioRestoreRenderer( void )
 {
+	if( g_studio.rendermode == kRenderTransAdd || g_studio.rendermode == kRenderGlow )
+		R_AllowFog( true );
+
 	/* FIXME VK
 	if( g_studio.rendermode != kRenderNormal )
 		pglDisable( GL_BLEND );

@@ -1,0 +1,64 @@
+#version 460
+#include "lighting_mix.glsl"
+
+layout(set = 0, binding = 0, rgba32f) uniform writeonly image2D out_opaque_lighting;
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D normals_gs;
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D emissive;
+layout(set = 0, binding = 7, rgba16f) uniform readonly image2D direct_diffuse;
+layout(set = 0, binding = 8, rgba16f) uniform readonly image2D direct_specular;
+
+vec4 directColor(ivec2 pix, uint mode) {
+    switch (mode) {
+    case DEBUG_DISPLAY_BASECOLOR:
+        return vec4(LINEARtoSRGB(imageLoad(base_color_a, pix).rgb), 0.0);
+    case DEBUG_DISPLAY_BASEALPHA:
+        return imageLoad(base_color_a, pix).aaaa;
+    case DEBUG_DISPLAY_EMISSIVE:
+        return vec4(LINEARtoSRGB(imageLoad(emissive, pix).rgb), 0.0);
+    case DEBUG_DISPLAY_MATERIAL:
+        return vec4(imageLoad(material_rmxx, pix).rgb, 0.0);
+    case DEBUG_DISPLAY_NSHADE:
+        return vec4(0.5 + normalDecode(imageLoad(normals_gs, pix).zw) * 0.5, 0.0);
+    case DEBUG_DISPLAY_NGEOM:
+        return vec4(0.5 + normalDecode(imageLoad(normals_gs, pix).xy) * 0.5, 0.0);
+    case DEBUG_DISPLAY_INDIRECT:
+    case DEBUG_DISPLAY_INDIRECT_DIFF:
+    case DEBUG_DISPLAY_INDIRECT_SPEC:
+        return vec4(0.0);
+    }
+
+    const vec4 diffuse = imageLoad(direct_diffuse, pix);
+    const vec4 specular = imageLoad(direct_specular, pix);
+
+    switch (mode) {
+    case DEBUG_DISPLAY_DIRECT_DIFF:
+    case DEBUG_DISPLAY_DIFFUSE:
+    case DEBUG_DISPLAY_SHADOW_DIFF:
+        return vec4(diffuse.rgb, 0.0);
+    case DEBUG_DISPLAY_DIRECT_SPEC:
+    case DEBUG_DISPLAY_SPECULAR:
+    case DEBUG_DISPLAY_SHADOW_SPEC:
+        return vec4(specular.rgb, 0.0);
+    case DEBUG_DISPLAY_SHADOW_SIGMA_DIFF:
+    case DEBUG_DISPLAY_SHADOW_SIGMA_SPEC: {
+        const bool projected = (ubo.ubo.renderer_flags & RENDERER_FLAG_PROJECTED_SAMPLING) != 0u;
+        const float sigma = mode == DEBUG_DISPLAY_SHADOW_SIGMA_DIFF ? diffuse.a : specular.a;
+
+        return vec4(vec3(projected ? 0.0 : sigma), 0.0);
+    }
+    case DEBUG_DISPLAY_DIRECT:
+    case DEBUG_DISPLAY_LIGHTING:
+        return vec4(diffuse.rgb + specular.rgb, 0.0);
+    default:
+        return vec4(mixFinalColor(lightingBaseColor(pix), diffuse.rgb, specular.rgb, lightingMetalness(pix)), 0.0);
+    }
+}
+
+void main() {
+    const ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+
+    if (any(greaterThanEqual(pix, ubo.ubo.res))) {
+        return;
+    }
+    imageStore(out_opaque_lighting, pix, directColor(pix, ubo.ubo.debug_display_only));
+}

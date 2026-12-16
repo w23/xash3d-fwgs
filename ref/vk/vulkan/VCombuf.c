@@ -8,9 +8,9 @@
 
 #define LOG_MODULE combuf
 
-#define MAX_GPU_SCOPES 64
+#define MAX_GPU_SCOPES VK_MAX_GPU_SCOPES
 #define MAX_COMMANDBUFFERS 6
-#define MAX_TIMESTAMP_QUERIES 128
+#define MAX_TIMESTAMP_QUERIES 256
 #define MAX_PERFORMANCE_QUERIES 64
 #define MAX_PERFORMANCE_QUERY_COUNTERS 16
 
@@ -347,7 +347,11 @@ static int writeTimestamp(vk_combuf_impl_t *cb, int scope_id, int event_type, Vk
 	return combufAppendPerfEvent(cb, APROF_EVENT_MAKE(event_type, scope_id, timestamp_index));
 }
 
-int R_VkCombufScopeBegin(vk_combuf_t* cumbuf, int scope_id, uint32_t flags) {
+int R_VkCombufScopeBegin(vk_combuf_t* combuf, int scope_id, uint32_t flags) {
+	return R_VkCombufScopeBeginAtStage(combuf, scope_id, flags, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+}
+
+int R_VkCombufScopeBeginAtStage(vk_combuf_t* cumbuf, int scope_id, uint32_t flags, VkPipelineStageFlagBits pipeline_stage) {
 	if (scope_id < 0)
 		return -1;
 
@@ -358,7 +362,7 @@ int R_VkCombufScopeBegin(vk_combuf_t* cumbuf, int scope_id, uint32_t flags) {
 	}
 
 	vk_combuf_impl_t *const cb = (vk_combuf_impl_t*)cumbuf;
-	const int event_index = writeTimestamp(cb, scope_id, APROF_EVENT_SCOPE_BEGIN, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+	const int event_index = writeTimestamp(cb, scope_id, APROF_EVENT_SCOPE_BEGIN, pipeline_stage);
 
 	scopePerfQueryBegin(cb, flags);
 

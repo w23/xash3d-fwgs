@@ -1,0 +1,72 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "utils.glsl"
+#include "noise.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 2, rgba32f) uniform readonly image2D geometry_prev_position;
+layout(set = 0, binding = 3, rgba32f) uniform readonly image2D prev_position_t;
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D prev_normals_gs;
+layout(set = 0, binding = 5, rgba32f) uniform writeonly image2D out_projected_donor;
+
+#include "projected_direct_common.glsl"
+#include "projected_direct_history.glsl"
+#include "projected_direct_reprojection.glsl"
+
+void main() {
+    if (!projectedDirectEnabled()) {
+        return;
+    }
+    const ivec2 block = ivec2(gl_GlobalInvocationID.xy);
+
+    if (!projectedInside(block, projectedBlockExtent()) || !projectedHistoryValid()) {
+        return;
+    }
+    const ivec2 base = block * PROJECTED_BLOCK_SIZE;
+    ivec2 guide = min(base + ivec2(1), ubo.ubo.res - 1);
+    ivec2 donor = ivec2(-1);
+    bool found_surface = false;
+
+    // Walk a random permutation and use the first pixel with a valid history tap.
+    uint random = xxhash32(uvec4(uvec2(block), ubo.ubo.random_seed, 0x9b79b1u));
+    int offsets[9] = int[9](0, 1, 2, 3, 4, 5, 6, 7, 8);
+
+    for (int remaining = 9; remaining > 0; --remaining) {
+        const int index = int(random % uint(remaining));
+        const int offset = offsets[index];
+
+        offsets[index] = offsets[remaining - 1];
+        random = xxhash32(random);
+        const ivec2 pixel = base + ivec2(offset % PROJECTED_BLOCK_SIZE, offset / PROJECTED_BLOCK_SIZE);
+
+        if (!projectedInside(pixel, ubo.ubo.res) || imageLoad(position_t, pixel).w <= 0.0) {
+            continue;
+        }
+        if (!found_surface) {
+            guide = pixel;
+            found_surface = true;
+        }
+        ivec2 taps[4];
+        float weights[4];
+
+        if (!projectedHistoryFootprint(pixel, taps, weights)) {
+            continue;
+        }
+        int best = 0;
+
+        for (int i = 1; i < 4; ++i) {
+            if (weights[i] > weights[best]) {
+                best = i;
+            }
+        }
+        donor = taps[best];
+        guide = pixel;
+        break;
+    }
+    imageStore(out_projected_donor, block, vec4(donor, guide));
+}

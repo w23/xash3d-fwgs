@@ -67,6 +67,7 @@ typedef struct ray_pass_perform_args_s {
 	int width, height;
 	struct rt_resource_s* *const resources;
 	const int *resources_map; // TODO remove?
+	uint64_t read_write_bindings;
 } ray_pass_perform_args_t;
 
 struct vk_combuf_s;

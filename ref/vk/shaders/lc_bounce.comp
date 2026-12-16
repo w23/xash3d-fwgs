@@ -1,0 +1,165 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_nonuniform_qualifier : enable
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+
+#define RAY_QUERY
+#define RAY_BOUNCE
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "lc_scene.glsl"
+layout(set = 0, binding = 7) uniform samplerCube skybox;
+layout(set = 0, binding = 10, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 11, rgba16f) uniform readonly image2D normals_gs;
+layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_indirect_diffuse;
+layout(set = 0, binding = 22, rgba32f) uniform writeonly image2D out_first_bounce_direction;
+layout(set = 0, binding = 40, rgba32f) uniform readonly image2D prev_temporal_lc_bounce_path;
+layout(set = 0, binding = 41, rgba32f) uniform readonly image2D prev_temporal_lc_bounce_reservoir;
+layout(set = 0, binding = 43, rgba32f) uniform writeonly image2D out_temporal_lc_bounce_path;
+layout(set = 0, binding = 44, rgba32f) uniform writeonly image2D out_temporal_lc_bounce_reservoir;
+layout(set = 0, binding = 51, rgba32f) uniform readonly image2D lc_path_reproject_shuffled;
+
+#include "noise.glsl"
+#include "bounce_path_config.glsl"
+#include "ray_primary_common.glsl"
+#include "ray_primary_hit.glsl"
+#include "ray_lightmap.glsl"
+#include "brdf.glsl"
+#include "lc_sampling.glsl"
+#include "lc_independent.glsl"
+#include "lc_path_common.glsl"
+#include "lc_diffuse_trace.glsl"
+
+// History replays the direction from this seed against the current light cache.
+vec3 tracePath(uint seed, vec3 P, vec3 G, out vec3 first_direction, out float first_distance) {
+    vec3 random = rand3_f01(uvec3(seed, 0u, 0x1cb0u));
+    float z = 2.0 * random.x - 1.0;
+    float phi = 6.28318530718 * random.y;
+    float radius = sqrt(max(0.0, 1.0 - z * z));
+    vec3 direction = vec3(radius * cos(phi), radius * sin(phi), z);
+
+    if (dot(direction, G) < 0.0) {
+        direction = -direction;
+    }
+
+    first_direction = direction;
+    rayQueryEXT query;
+    LcDiffuseRay ray = lcTraceDiffuseRay(query, P + G * 0.01, direction, random.z);
+
+    first_distance = ray.redirected ? ray.first_distance : 0.0;
+    if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionTriangleEXT) {
+        return ray.blending.rgb;
+    }
+
+    vec4 uv = rayLightmapUV(query);
+
+    if (uv.w == 0.0) {
+        return ray.blending.rgb + ray.blending.a * sampleSkybox(ray.direction);
+    }
+
+    first_distance = ray.first_distance;
+    if (uv.z <= 0.0) {
+        return ray.blending.rgb;
+    }
+
+    RayPayloadPrimary payload;
+
+    primaryRayHit(query, payload);
+    // The cache already contains all diffuse transfers beyond this hit.
+    vec3 radiance = payload.base_color_a.rgb * lcCachedIrradiance(uv, normalDecode(payload.normals_gs.xy));
+
+    return ray.blending.rgb + ray.blending.a * radiance;
+}
+
+void main() {
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy), res = ubo.ubo.res;
+
+    if (any(greaterThanEqual(pix, res))) {
+        return;
+    }
+
+    imageStore(out_indirect_diffuse, pix, vec4(0));
+    imageStore(out_first_bounce_direction, pix, vec4(0));
+
+    imageStore(out_temporal_lc_bounce_path, pix, vec4(0));
+    imageStore(out_temporal_lc_bounce_reservoir, pix, vec4(0));
+
+    if (ubo.ubo.bounce_count == 0u || (ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_GI) != 0u) {
+        return;
+    }
+
+    ivec2 primary_pix = pix;
+    vec4 position = imageLoad(position_t, primary_pix);
+
+    if (position.w <= 0.0) {
+        return;
+    }
+
+    vec3 G = normalDecode(imageLoad(normals_gs, primary_pix).xy);
+
+    uint selected_seed = xxhash32(uvec4(uvec2(pix), ubo.ubo.random_seed, 0x66726573u)) & 8388607u;
+    vec3 first_direction;
+    float first_distance;
+    vec3 selected = tracePath(selected_seed, position.xyz, G, first_direction, first_distance);
+
+    float history_cap = BOUNCE_PATH_MAX_EFFECTIVE_SAMPLES;
+    LCReservoir reservoir = LCReservoir(0, 0, 0);
+
+    lcOffer(reservoir, lcPathTarget(selected), 1.0, 0.0);
+
+    float restart = uintToFloat01(xxhash32(uvec4(uvec2(pix), ubo.ubo.random_seed, 0x626c6966u)));
+
+    ivec2 source = ivec2(imageLoad(lc_path_reproject_shuffled, pix).xy);
+
+    if (source.x >= 0 && restart >= BOUNCE_PATH_RESTART_PROBABILITY) {
+        vec4 metadata = imageLoad(prev_temporal_lc_bounce_path, source);
+        vec4 previous = imageLoad(prev_temporal_lc_bounce_reservoir, source);
+
+        if (lcPathSeedMetadataValid(metadata) && lcPathHistoryValid(previous)) {
+            uint seed = uint(metadata.x);
+            vec3 history_direction;
+            float history_distance;
+            vec3 history = tracePath(seed, position.xyz, G, history_direction, history_distance);
+
+            float target = lcPathTarget(history);
+
+            if (target > 0.0 && !isnan(target) && !isinf(target)) {
+                // Reweight the whole historical reservoir at the current target.
+                // Replaying it does not add a sample to M.
+                reservoir = lcReplayReservoir(previous, target);
+
+                vec3 fresh = selected;
+                vec3 fresh_direction = first_direction;
+                float fresh_distance = first_distance;
+
+                selected = history;
+                selected_seed = seed;
+                first_direction = history_direction;
+                first_distance = history_distance;
+
+                float choose = uintToFloat01(xxhash32(uvec4(uvec2(pix), ubo.ubo.random_seed, 0x7073656cu)));
+
+                if (lcOffer(reservoir, lcPathTarget(fresh), 1.0, choose)) {
+                    selected = fresh;
+                    selected_seed = xxhash32(uvec4(uvec2(pix), ubo.ubo.random_seed, 0x66726573u)) & 8388607u;
+                    first_direction = fresh_direction;
+                    first_distance = fresh_distance;
+                }
+            }
+        }
+    }
+
+    float W = lcNormalization(reservoir);
+
+    imageStore(out_indirect_diffuse, pix, vec4(clamp(selected * W, vec3(0), vec3(65504)), 0));
+    imageStore(out_first_bounce_direction, pix, vec4(first_direction, first_distance));
+
+    imageStore(out_temporal_lc_bounce_path, pix,
+               vec4(float(selected_seed), LC_PATH_HISTORY_VERSION, 0.0, float((ubo.ubo.frame_counter & 65535u) + 1u)));
+    imageStore(out_temporal_lc_bounce_reservoir, pix, lcEncodePath(reservoir, history_cap));
+}

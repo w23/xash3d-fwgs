@@ -1,3 +1,306 @@
+## Material AO and relief mapping
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `ao_map` | Linear texture, R channel: 0 occluded, 1 open | No map (AO 1) |
+| `ao_strength` | AO strength, 0..1 | 1 |
+| `height_map` | Linear texture, R channel: 0 lowest, 1 highest | No map |
+| `height_scale` | Full virtual height range in world units, 0..65504; 0 disables relief mapping | 0 (disabled) |
+| `height_center` | Height value at the geometric surface, 0..1 | 0.5 |
+
+For example, extend an existing material using paths relative to its `.mat` file:
+
+```
+{
+    "for" "BRICK1"
+    "inherit" "$current"
+    "ao_map" "brick_ao.png"
+    "ao_strength" "1"
+    "height_map" "brick_height.png"
+    "height_scale" "2"
+    "height_center" "0.5"
+}
+```
+
+Both maps and scalar settings participate in material inheritance and reload.
+AO is `mix(1, texture.r, ao_strength)` and is stored in `material_rmxx.b`;
+R/G remain roughness/metalness and W remains reserved. The material debug view
+shows these three channels. AO attenuates opaque diffuse GI and indirect
+reflections after filtering. Reflection occlusion currently uses the same scalar
+AO, without bent normals or a directional specular-occlusion model. Direct
+diffuse/specular, emission and water caustics are not multiplied by AO.
+Decals blend their AO with coverage; a decal without an AO map contributes AO 1.
+Translucent reflections and their uncached diffuse fallback also use AO. Their
+combined direct/indirect diffuse light cache is left unchanged to preserve direct
+lighting. AO does not alter diffuse transfers inside the light cache.
+
+Relief mapping runs after a committed camera-path hit, before material texture
+sampling, with up to 12 linear steps followed by 4 binary boundary refinements.
+It also runs on camera-path hits behind transparency, but not on reflection or
+light-cache rays. All surface maps, including AO and normal maps, use the resulting
+UV and the original ray-cone texture gradients. Decals keep their own projection.
+Virtual height is `(height - height_center) * height_scale`; positive height
+extends toward the incident side of the geometric plane. Triangle derivatives
+preserve UV scale and mirrored/skewed mapping. Degenerate UVs skip relief;
+grazing-angle excursions are bounded to one UV tile across the layer.
+The sampled height is not stored in the G-buffer. Hit position, previous position,
+depth, silhouette, shadow rays and alpha-test intersection decisions remain
+geometric; there is no ray recheck or height-map self-shadowing.
+Set `height_scale 0` to disable relief while retaining the maps and material AO.
+
+## Transparency and procedural waves
+
+Materials preserve the game's alpha blending by default. `refraction_ior`
+selects physical transparency.
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `refraction_ior` | `0` keeps vanilla alpha and straight transmission, `1`–`11` selects physical transparency | `0` |
+| `wave_scale` | `0.01`–`100`, wavelength and height scale | `1` |
+| `wave_strength` | `0`–`10`, procedural normal slope strength | `0` |
+
+**Glass and toxins:** no optical override is required. With `refraction_ior 0`,
+the ray continues straight and the complete shaded surface is blended with the
+background using texture alpha × material alpha × entity alpha. World liquids
+also retain the engine's `movevars.wateralpha`. A fully opaque surface stays
+opaque; zero alpha reveals the background. Vanilla translucent faces follow the
+raster winding/culling convention for both primary and continued rays; the
+back face of a closed brush is not an additional alpha layer. Distinct panes
+still blend independently. Liquids remain two-sided for vanilla views from below and physical entry/exit.
+Coincident reversed BSP water copies marked `SURF_UNDERWATER` are skipped before tessellation.
+Surface color, diffuse/specular lighting, and emission all participate in the surface result. Existing `.rad`
+and per-surface `_light` emission sources are preserved.
+
+**Water:** explicitly set the following in a `.mat` block:
+
+```
+{
+    "for" "!WATERBLUE"
+    "inherit" "$current"
+    "refraction_ior" "1.333"
+    "roughness" "0"
+    "wave_scale" "1"
+    "wave_strength" "1"
+}
+```
+
+A positive `refraction_ior` replaces texture/material/entity alpha with exact
+Fresnel reflectance at the ray hit. The uncovered dielectric interface reflects
+with weight `F` and transmits with weight `1-F`. A single mirror ray samples the
+reflection hit's light cache, material color and emission, or the skybox with a
+roughness-dependent mip level. The reflected surface supplies the color of the
+dielectric reflection. Legacy alpha materials and decals use cached diffuse
+lighting, with the mirror ray as a fallback when their surface has no cache entry.
+
+The geometric triangle normal is oriented toward the incoming ray. When a
+perturbed normal would send either ray to the wrong side, both directions and
+Fresnel are recalculated using the geometric normal. Secondary rays use a small
+offset on their side of the plane to clear coplanar copies.
+
+Decals are applied after IOR-to-alpha conversion, on primary and subsequent
+hits. A decal of coverage `D` produces `alpha = D + (1-D)*surface_alpha`.
+Opaque stickers stop transmission, their material maps blend normally, and they
+cover underlying emission. The first opaque hit along the transmitted path is
+shaded by the main lighting passes. The translucent layers are composited over
+that result or the skybox using their accumulated color and opacity.
+
+The exterior is assumed to have IOR 1; entry uses `1 / refraction_ior`, exit uses
+`refraction_ior`. `refraction_ior 1` gives zero interface opacity and no bending,
+whereas `0` preserves the original alpha. Total internal reflection gives alpha 1.
+Values between 0 and 1, negative values, and values above 11 are rejected.
+
+Waves are independent of transparency. They can be enabled on a vanilla material
+or disabled on physical water with `wave_strength 0`. Wave scale multiplies both
+wavelength and height, preserving slope. There are no global wave cvars.
+The shipped water list enables waves initially. The final override file can tune
+or disable them; it takes precedence over resource-pack and map materials.
+
+RT fog uses `vk_fog` and the raster renderer's LINEAR, EXP and EXP2 equations.
+The primary ray accumulates fog before exposure. Sky fog keeps the raster skybox
+setting and engine density reduction. Debug buffer views remain available without
+camera fog.
+
+Transmission through a liquid applies EXP fog over each underwater ray segment,
+including when looking down through the surface from air. Colour and density come
+from the original brush texture's `fogParams`, using the same conversion as camera
+water fog (RGB / 255, density * 0.000025), even if a PBR material replaces its maps.
+Fog stops at an exit face and continues through transparent objects within the
+liquid. This works with both vanilla alpha and physical refraction. Opaque water
+still hides its background. A single current liquid medium is tracked; overlapping
+or nested liquid volumes are not resolved with a medium stack.
+
+## Volumetric water and local fog
+
+`rt_water_volumetric 1` replaces the constant liquid fog colour with lit single
+scattering. The original brush texture's `fogParams` still supplies the colour
+and exponential extinction density. Its linear RGB colour, multiplied by 0.9,
+is the single-scattering albedo; the rest of the extinction is absorption.
+Sunlight reaches a liquid sample only when a ray reaches the water boundary and
+the outgoing sun ray reaches the sky. The contribution fades with underwater distance.
+Extinction is evaluated analytically at full resolution over actual ray lengths,
+including segments viewed through a refracting surface. Volumetric water is
+enabled by default (`rt_water_volumetric 1`); setting it to 0 restores legacy
+liquid fog. `vk_fog 0` disables both volumetric media.
+
+Air fog is confined to world-aligned boxes defined in
+`luchiki/maps/<mapname>.patch` (or the BSP entity lump):
+
+```
+{
+    "classname" "xvk_fog_volume"
+    "origin" "0 0 0"
+    "mins" "-192 -192 0"
+    "maxs" "192 192 128"
+    "density" "0.0002"
+    "albedo" "0.35 0.8 0.4"
+    "anisotropy" "0.2"
+    "fade" "48"
+}
+```
+
+`mins` and `maxs` are offsets from `origin` in Half-Life world units.
+Alternatively, `"radius" "196.8504"` creates a cube with that half extent on each
+axis, so its side length is twice the radius. Radius is 0.01..1000000 world units.
+Provide either both bounds or radius; complete `mins`/`maxs` take precedence if
+radius is also present. Partial bounds are rejected. `color` is an alias for
+`albedo`, with the same linear RGB 0..1 range; the last of these keys wins.
+`origin` defaults to zero. `density` is extinction per world unit, default
+0.0002, allowed 0..1. `albedo` is **linear RGB**, each component in 0..1,
+default 0.95 in every channel. It controls scattering colour, not emission.
+`anisotropy` is the Henyey-Greenstein phase parameter, -0.95..0.95, default 0.2.
+`fade` is the inward edge fade width in world units (0..1000000, default 0).
+Density rises smoothly from zero at the nearest box face to its specified value
+at this distance inside. If it exceeds half the smallest side, full density is
+not reached. Edge falloff affects scattering and extinction, and extinction
+through soft edges is approximated by 16 midpoint samples.
+Positive values favour forward scattering; values closer to zero make shafts
+easier to see from the side. Invalid/nonfinite values and empty boxes are rejected.
+There are at most 16 map boxes, plus one runtime test box. Overlapping air boxes
+add their extinction and scattering coefficients. Air boxes do not add fog inside
+liquids. They do not change gameplay contents or require BSP recompilation.
+
+To place a stationary 10 x 10 x 10 metre test box around the current camera:
+
+```
+rt_fog_volume_test 1
+```
+
+The 0-to-1 transition captures the position; the box does not follow the player.
+`rt_fog_volume_test 0` or `rt_fog_volume_remove` removes it.
+`rt_fog_volume_add` places/repositions it even when the cvar is already 1.
+The test cube supports the same medium parameters as map boxes:
+
+| Cvar | Default | Meaning |
+| --- | --- | --- |
+| `rt_fog_volume_radius` | 196.8504 | Cube half extent in world units, 0.01..1000000 |
+| `rt_fog_volume_density` | 0.0002 | Extinction per world unit, 0..1 |
+| `rt_fog_volume_color` | `0.95 0.95 0.95` | Linear RGB scattering albedo, each component 0..1 |
+| `rt_fog_volume_anisotropy` | 0.2 | Phase asymmetry, -0.95..0.95 |
+| `rt_fog_volume_fade` | 0 | Inward edge fade width in world units; 0 gives hard edges |
+
+Changes apply live without repositioning the test cube and reset filter history.
+The add command also accepts optional positional parameters:
+
+```
+rt_fog_volume_add [radius [density [r g b [anisotropy [fade]]]]]
+rt_fog_volume_add 200 0.00035 0.65 0.7 0.8 0.2 48
+```
+
+Omitted parameters retain their cvar values. Invalid command arguments are
+rejected before changing the volume or any settings. These test settings
+are not archived, and the test box is removed on a new map. Map boxes are retained
+by the remove command. Ten metres uses GoldSrc's conventional one-inch world unit:
+393.7008 units per side.
+
+All renderer light types are eligible: directional/environment, spherical point,
+spot, and emissive polygons, including moving sources and lightstyles. Local
+sources use the existing spatial/PVS light lists. Directional environment lights
+affect both air and liquid fog. Polygon radiance uses the uploaded centre, area,
+emitting-plane cosine and inverse squared distance, capped at a hemisphere's solid
+angle close to an emitter. Point/spot radiance uses the existing source solid angle
+and spot attenuation. This is direct lighting only, without volumetric GI.
+
+At each march sample, every eligible directional/environment light is evaluated
+directly. Weighted reservoirs select local point, spot, and polygon lights using
+unoccluded phase-weighted radiance, with compensation for selection probability.
+By default, one local light visibility sample is traced in addition to the
+directional lights. `rt_volumetric_light_samples 0` instead traces every eligible
+source, which is a useful reference but can be much more expensive.
+
+Below water, sunlight is sampled through a cone around its mean refracted direction.
+A sample must reach a liquid boundary without hitting an occluder, then see the sky
+in the sun direction. Its energy decays over the underwater path. The cone sequence
+is anchored in world space and varies over time for accumulation. Local underwater lights
+also include shadow visibility and underwater extinction. The model assumes a
+horizontal mean water interface and a single liquid interval on a light path;
+arbitrary nested media and exact wave caustics are outside this pass.
+
+| Cvar | Default | Meaning |
+| --- | --- | --- |
+| `rt_volumetric_divisor` | 3 | Width and height divisor, 2 or 3 (1/4 or 1/9 as many rays) |
+| `rt_volumetric_steps` | 16 | Stratified lighting samples per intersected medium interval, 4..64 |
+| `rt_volumetric_light_samples` | 1 | Local light visibility samples per march sample, 1..4; 0 evaluates all lights; directional lights are always evaluated |
+| `rt_volumetric_distance` | 2048 | Maximum camera path length for scattering, 16..10000 units |
+| `rt_volumetric_history` | 0.85 | Maximum temporal history weight, 0..0.95; 0 disables accumulation |
+| `rt_water_volume_cone` | 6 | Underwater sunlight cone half angle, 0..30 degrees |
+
+The ray budget is approximately active reduced pixels x intersected intervals x
+steps x light samples. A selected underwater solar sample may require a boundary
+query and an air visibility query. Lower resolution does not make exhaustive
+shadowing of many lights free. Start at divisor 3 / 16 steps / 1 light sample and
+profile the `volumetric_trace`, `volumetric_temporal`, and `volumetric_spatial`
+GPU scopes. Increase steps or light samples for noise; use divisor 2 when shafts
+or medium boundaries need more spatial detail. Scattering stops at the configured
+view distance, while analytic camera-path extinction still covers the full path.
+
+The reduced pass reuses the camera's optical path, including transparency,
+refraction, Fresnel weights and decals. Temporal reprojection uses a world-space
+medium anchor, validates depth and optical-path signatures, and clamps history to
+the current neighbourhood. A short spatial filter and depth/medium-aware upsample
+run before HDR exposure and bloom. `rt_disable_reprojection 1` disables volumetric
+history too. Switching settings resets history. `rt_debug_display_only VOLUMETRIC`
+shows only filtered scattering. Empty/disabled media take an early exit.
+
+Storage reserves half-resolution images so the 2/3 divisor can switch live without
+recreating pipelines. Divisor 3 traces only the active one-third-resolution region.
+Very thin/disoccluded features can temporarily lose scattering if no reduced
+sample has the same optical path; the upsample rejects those taps instead of
+leaking fog through foreground geometry. Reflection branches retain their existing
+cached shading; this pass integrates the camera's continuing transmission path.
+
+This follows UE5's separation of medium density/albedo/phase from light injection,
+visibility, and temporal filtering, but integrates along reduced camera rays rather
+than introducing a full froxel grid. See Epic's
+[Volumetric Fog](https://dev.epicgames.com/documentation/en-us/unreal-engine/volumetric-fog-in-unreal-engine?application_version=5.5)
+and [Local Fog Volumes](https://dev.epicgames.com/documentation/en-us/unreal-engine/local-fog-volumes-in-unreal-engine?application_version=5.5).
+
+## Override files and precedence
+
+The loader reads, in order:
+
+1. `pbr/materials.mat`.
+2. WAD-specific material files.
+3. Map-specific `pbr/maps/<mapname>.bsp/<mapname>.mat`.
+4. Optional renderer/user `water_physical_refraction.mat` (source: `data/valve/water_physical_refraction.mat`,
+   alongside the `bluenoise2d` directory, independent of the PBR resource pack).
+   This final layer takes precedence over all of the above.
+
+Use `for` then `inherit "$current"` to preserve the previously loaded texture maps,
+colors, roughness, and metalness, then set the fields to override. For a
+render-mode-specific material, put `for_rendermode` before `inherit`.
+Later mappings replace earlier ones. Missing map textures are skipped.
+`new` and named `inherit`/`use` remain supported by the existing loader.
+
+The shipped override explicitly lists 31 water textures from `halflife.wad` and
+`liquids.wad`, including the `!C2A5*` color variants and `WATER4B` used by water entities.
+It does not override glass, toxins, or Xen fluids.
+Loading follows the explicit order above, not alphabetical filenames.
+`inherit "$current"` retains unspecified fields, including normal maps. For example,
+`roughness 0` overrides the inherited roughness while `normal_scale 0` explicitly
+disables an inherited normal map's perturbation without disabling procedural waves. Shader behavior never depends on a texture's name.
+
+## Material architecture notes
+
 - orig:
 - HL: (how does this map?)
 	- Render: Normal (по умолчанию), Color, Texture, Glow, Solid, Additive

@@ -52,7 +52,7 @@ struct Geometry {
 
 	vec3 normal_geometry;
 	vec3 normal_shading;
-	vec3 tangent;
+	vec4 tangent;
 
 	int kusok_index;
 };
@@ -139,11 +139,12 @@ Geometry readHitGeometry(vec2 bary, float ray_cone_width) {
 	}
 #endif
 
-	geom.tangent = normalize(normalTransform * baryMix(
-		GET_VERTEX(vi1).tangent,
-		GET_VERTEX(vi2).tangent,
-		GET_VERTEX(vi3).tangent,
-		bary));
+	// Handedness is constant over a triangle; do not normalize it with xyz.
+	geom.tangent = vec4(normalize(normalTransform * baryMix(
+		GET_VERTEX(vi1).tangent.xyz,
+		GET_VERTEX(vi2).tangent.xyz,
+		GET_VERTEX(vi3).tangent.xyz,
+		bary)), GET_VERTEX(vi1).tangent.w);
 
 	if (IS_INVALIDV(geom.normal_geometry)) {
 		// This shouldn't happen -- such triangles are pre-filtere-out in vk_brush.c
@@ -209,5 +210,35 @@ MiniGeometry readCandidateMiniGeometry(rayQueryEXT rq) {
 		return ret;
 }
 #endif // #ifdef RAY_QUERY
+
+#ifdef RAY_QUERY
+struct AlphaCandidateGeometry {
+	vec2 uv;
+	uint kusok_index;
+};
+
+AlphaCandidateGeometry readCandidateAlphaGeometry(rayQueryEXT rq) {
+	const uint instance_kusochki_offset = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
+	const uint geometry_index = rayQueryGetIntersectionGeometryIndexEXT(rq, false);
+	const uint kusok_index = instance_kusochki_offset + geometry_index;
+	const Kusok kusok = getKusok(kusok_index);
+
+	const uint primitive_index = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
+	const uint first_index_offset = kusok.index_offset + primitive_index * 3;
+	const uint vi1 = uint(getIndex(first_index_offset+0)) + kusok.vertex_offset;
+	const uint vi2 = uint(getIndex(first_index_offset+1)) + kusok.vertex_offset;
+	const uint vi3 = uint(getIndex(first_index_offset+2)) + kusok.vertex_offset;
+	const vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
+
+	AlphaCandidateGeometry ret;
+	ret.uv = baryMix(
+		GET_VERTEX(vi1).gl_tc,
+		GET_VERTEX(vi2).gl_tc,
+		GET_VERTEX(vi3).gl_tc,
+		bary);
+	ret.kusok_index = kusok_index;
+	return ret;
+}
+#endif
 
 #endif // RT_GEOMETRY_GLSL_INCLUDED

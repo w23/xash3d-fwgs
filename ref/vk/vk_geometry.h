@@ -19,7 +19,7 @@ typedef struct vk_vertex_s {
 	vec3_t pos; float pad0_;
 	vec3_t prev_pos; float pad1_;
 	vec3_t normal; uint32_t pad2_;
-	vec3_t tangent; uint32_t pad3_;
+	vec4_t tangent; // xyz: tangent, w: bitangent handedness (uses former padding)
 	vec2_t gl_tc; //float p2_[2];
 	vec2_t lm_tc; //float p3_[2];
 	rgba_t color;

@@ -1,0 +1,99 @@
+#version 460
+#include "utils.glsl"
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 2, rgba16f) uniform readonly image2D normals_gs;
+#include "heitz_shadow_common.glsl"
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D out_heitz_noise;
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D heitz_perceptual_diffuse;
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D heitz_perceptual_specular;
+
+struct GradientVariation {
+    vec3 first;
+    vec3 peak;
+    vec3 last;
+    float total;
+};
+
+void addGradient(inout GradientVariation variation, vec3 gradient, bool has_previous) {
+    if (!has_previous) {
+        variation = GradientVariation(gradient, gradient, gradient, 0.0);
+        return;
+    }
+    variation.total += length(gradient - variation.last);
+    if (dot(gradient, gradient) > dot(variation.peak, variation.peak)) {
+        variation.peak = gradient;
+    }
+    variation.last = gradient;
+}
+
+float excessVariation(GradientVariation variation) {
+    // A single step goes from the first gradient through one peak to the last.
+    // Only the extra travel in gradient space is evidence of oscillation.
+    const float single_edge = length(variation.peak - variation.first) + length(variation.last - variation.peak);
+
+    return max(variation.total - single_edge, 0.0);
+}
+
+void main() {
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_PROJECTED_SAMPLING) != 0u) {
+        return;
+    }
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy), res = ubo.ubo.res;
+
+    if (!heitzInside(p, res)) {
+        return;
+    }
+    const vec4 center = imageLoad(position_t, p);
+    vec2 noise = vec2(0.0);
+
+    if (center.w > 0.0) {
+        const vec3 normal = normalDecode(imageLoad(normals_gs, p).xy);
+        // Four uniformly angled lines, with a stable per-pixel rotation.
+        const uint hash = (uint(p.x) * 1664525u) ^ (uint(p.y) * 1013904223u);
+        const float angle = float(hash & 65535u) * (0.785398163 / 65536.0);
+
+        for (int line = 0; line < 4; ++line) {
+            const float theta = angle + float(line) * 0.785398163;
+            const vec2 direction = vec2(cos(theta), sin(theta));
+            // Step one texel along the dominant axis so rounding cannot repeat taps.
+            const vec2 step_size = direction / max(abs(direction.x), abs(direction.y));
+            vec3 prev_d = vec3(0.0), prev_s = vec3(0.0);
+            GradientVariation diffuse = GradientVariation(vec3(0.0), vec3(0.0), vec3(0.0), 0.0);
+            GradientVariation specular = diffuse;
+            bool valid_previous = false, valid_gradient = false;
+
+            for (int t = -5; t <= 5; ++t) {
+                const ivec2 tap = p + ivec2(round(step_size * float(t)));
+
+                if (!heitzInside(tap, res) || heitzGeometryWeight(center, normal, tap) < 0.5) {
+                    if (valid_gradient) {
+                        noise += vec2(excessVariation(diffuse), excessVariation(specular));
+                    }
+                    valid_previous = valid_gradient = false;
+                    continue;
+                }
+                const vec3 wd = imageLoad(heitz_perceptual_diffuse, tap).rgb;
+                const vec3 ws = imageLoad(heitz_perceptual_specular, tap).rgb;
+
+                if (valid_previous) {
+                    addGradient(diffuse, wd - prev_d, valid_gradient);
+                    addGradient(specular, ws - prev_s, valid_gradient);
+                    valid_gradient = true;
+                }
+                valid_previous = true;
+                prev_d = wd;
+                prev_s = ws;
+            }
+            if (valid_gradient) {
+                noise += vec2(excessVariation(diffuse), excessVariation(specular));
+            }
+        }
+    }
+    // Four lines of up to nine second differences, normalized for RGB.
+    imageStore(out_heitz_noise, p, vec4(noise / (36.0 * 1.732050808), 0.0, 0.0));
+}

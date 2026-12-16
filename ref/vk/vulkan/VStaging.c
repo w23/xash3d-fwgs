@@ -88,7 +88,9 @@ void R_VkStagingUserDestroy(r_vkstaging_user_t *user) {
 }
 
 r_vkstaging_region_t R_VkStagingLock(r_vkstaging_user_t* user, uint32_t size) {
-	const uint32_t alignment = 4;
+	// Buffer-to-image offsets must also align to the texel block size, up to
+	// 16 bytes for our RGBA32F light-cache images and BC texture formats.
+	const uint32_t alignment = 16;
 	const uint32_t offset = aloRingAlloc(&g_staging.buffer_alloc_ring, size, alignment);
 	ASSERT(offset != ALO_ALLOC_FAILED && "FIXME: workaround: increase staging buffer size");
 
