@@ -71,6 +71,10 @@ void VK_LoadCvarsAfterInit( void )
 		rt_projected_sampling = gEngine.Cvar_Get("rt_projected_sampling", "0", FCVAR_GLCONFIG, "Use stochastic direct lighting with adaptive temporal accumulation");
 		rt_disable_blending_for_bounces = gEngine.Cvar_Get("rt_disable_blending_for_bounces", "1", FCVAR_GLCONFIG, "Skip secondary-ray blending except for reflections with roughness <= 0.05");
 		rt_restir = gEngine.Cvar_Get("rt_restir", "0", FCVAR_GLCONFIG, "Experimental mandatory near lighting plus temporal ReSTIR residual and lobe reconstruction");
+		rt_area_lod = gEngine.Cvar_Get("rt_area_lod", "1", FCVAR_GLCONFIG, "Use Area Light LOD with a dithered distant disk approximation; overrides ReSTIR and projected sampling");
+		rt_area_lod_threshold = gEngine.Cvar_Get("rt_area_lod_threshold", "0.05", FCVAR_GLCONFIG, "Area/distance squared threshold for the LTC approximation radius (0.0001 to 16); lower extends full LTC");
+		rt_area_lod_shadow_threshold = gEngine.Cvar_Get("rt_area_lod_shadow_threshold", "0.001", FCVAR_GLCONFIG, "Skip local lights and shadow rays below this unshadowed linear-light brightness in Area Light LOD mode; 0 disables the cutoff");
+		rt_area_lod_shadow_disk = gEngine.Cvar_Get("rt_area_lod_shadow_disk", "1", FCVAR_GLCONFIG, "Distant LTC shadows: 0 traces to the source center, 1 samples an equal-area disk (sphere lights use their visible cone)");
 		rt_restir_light_threshold = gEngine.Cvar_Get("rt_restir_light_threshold", "0.05", FCVAR_GLCONFIG, "Area/distance squared threshold for the mandatory direct-light radius (0.0001 to 16)");
 		rt_restir_roughness = gEngine.Cvar_Get("rt_restir_roughness", "0.35", FCVAR_GLCONFIG, "Minimum roughness for specular reservoir selection only (0.05 to 1)");
 		rt_restir_confidence_ratio = gEngine.Cvar_Get("rt_restir_confidence_ratio", "0.3", FCVAR_GLCONFIG, "Reset a direct reservoir when relative brightness change exceeds this fraction; 0.3 allows +/-30 percent (0 to 1000000)");

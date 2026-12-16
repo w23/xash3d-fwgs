@@ -8,9 +8,15 @@
 #include "heitz_shadow_config.glsl"
 #ifdef HEITZ_SHADOWS
 vec4 heitz_light_random = vec4(0.5);
+float heitz_light_dither = 0.5;
 
 vec3 heitzLightRandom() {
     return heitz_light_random.xyz;
+}
+
+float heitzLightDither() {
+    // Independent of the three coordinates used for the full surface sample.
+    return heitz_light_dither;
 }
 #endif
 
@@ -65,6 +71,13 @@ void main() {
     const vec4 noise = texelFetch(textures[noise_texture], (pix + noise_offset) % noise_size, 0);
     // UNORM8 bin centers keep barycentric variates strictly inside (0,1).
     heitz_light_random = (noise * 255.0 + 0.5) / 256.0;
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_AREA_LOD) != 0u) {
+        // Alpha is constant in joint_uv_128.png. Use a separate blue-noise
+        // selector location so the dither does not condition the shadow sample.
+        const vec4 dither = texelFetch(textures[noise_texture],
+                                      (pix + noise_offset + ivec2(37, 71)) % noise_size, 0);
+        heitz_light_dither = (dither.z * 255.0 + 0.5) / 256.0;
+    }
 #endif
 
     const vec4 target = ubo.ubo.inv_proj * vec4(uv.x, uv.y, 1, 1);

@@ -10,6 +10,49 @@ Set 0 to restore secondary blending for
 all roughness values. Primary visibility and water-interface transport are
 unchanged. Toggling the setting invalidates accumulated lighting history.
 
+## Area Light LOD
+
+`rt_area_lod 1` (default) selects the ordinary direct LTC graph, overriding
+`rt_restir` and `rt_projected_sampling` without changing their saved values.
+Every light in the existing visibility/cluster lists is still evaluated; there
+are no light reservoirs. Environment and `full_direct` lights (flashlight) always
+retain the original shading and shadow sampling and bypass the brightness cutoff.
+Secondary lighting also retains the original evaluator.
+
+The radius is `sqrt(area / rt_area_lod_threshold)`. The default threshold is
+`0.05`; lowering it extends full LTC. The CPU conservatively places lights whose
+radius intersects the cluster first, preserving coherent heavy work where possible.
+Between `0.75R` and `R`, smoothstep-weighted blue-noise dithering chooses either
+the complete original LTC/shadow path or the distant path. Only one is evaluated;
+there is no probability compensation because this is a mixture of two shading
+models. The selector uses a separate texture location from the shadow variates
+and a per-light shift. Beyond `R`, no polygon vertices are read.
+
+Distant diffuse uses the projected emitter area, the receiving cosine and inverse
+square distance. Distant specular maps the apparent solid angle through the local
+LTC Jacobian and approximates the transformed footprint by a spherical cap. This
+keeps finite-size highlights without an edge integral. Polygon `area` is twice
+the geometric area: the approximation accounts for this and preserves the
+existing polygon diffuse scale and point-light specular octagon scale.
+The equal-area cap loses elongated emitter shapes, especially for sharp highlights.
+
+`rt_area_lod_shadow_disk 0` (default) traces distant shadows to the source center.
+Set it to `1` for uniform equal-area disk sampling in the polygon's plane, or
+the existing visible-cone sampling for spherical lights. Neither distant option
+walks the polygon's triangles. Full LTC keeps its original surface shadow samples;
+the same dither therefore transitions both shading and visibility sampling.
+
+`rt_area_lod_shadow_threshold 0.001` skips a local light when the largest RGB channel
+of its unshadowed diffuse plus specular contribution is at or below the threshold.
+This check happens before shadow-point generation and tracing, for both full and
+distant choices. It is an intentional contribution cutoff, not an unshadowed-light
+fallback; `0` disables positive-contribution rejection. Changing any of these
+controls invalidates accumulated lighting history.
+
+Set `rt_area_lod 0` to restore the previous pipeline selection and LTC behavior.
+The new runtime branch is uniform when disabled; radius calculations and the
+extra dither texture fetch are skipped.
+
 ## ReSTIR naming
 
 `restir` names the stochastic direct-lighting pipeline, its passes, reservoir

@@ -1281,7 +1281,8 @@ void RT_LightsFrameBegin( void ) {
 }
 
 float RT_LightsNearThreshold( void ) {
-	const float value = rt_restir_light_threshold->value;
+	// The same conservative near-first partition also serves Area Light LOD.
+	const float value = CVAR_TO_BOOL(rt_area_lod) ? rt_area_lod_threshold->value : rt_restir_light_threshold->value;
 	return isfinite(value) ? bound(0.0001f, value, 16.f) : 0.25f;
 }
 

@@ -249,6 +249,7 @@ struct LightCluster {
 #define RENDERER_FLAG_PROJECTED_SAMPLING (1<<13)
 #define RENDERER_FLAG_RESTIR (1<<14)
 #define RENDERER_FLAG_DISABLE_BLENDING_FOR_BOUNCES (1<<15)
+#define RENDERER_FLAG_AREA_LOD (1<<16)
 
 struct UniformBuffer {
 	mat4 inv_proj, inv_view;
@@ -302,6 +303,7 @@ struct UniformBuffer {
 	float spatial_fast_firefly_sigma;
 	uint spatial_fast_bilateral;
 	uint spatial_sampling_flags; // bit 0: donor permutation, bit 1: temporal Poisson rotation.
+	vec4 area_lod; // x: area/distance squared threshold; y: shadow brightness cutoff; z: disk shadows; w: reserved.
 
 };
 

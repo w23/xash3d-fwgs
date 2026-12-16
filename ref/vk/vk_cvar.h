@@ -56,6 +56,10 @@ void VK_LoadCvarsAfterInit( void );
 	X(rt_disable_reprojection) \
 	X(rt_projected_sampling) \
 	X(rt_restir) \
+	X(rt_area_lod) \
+	X(rt_area_lod_threshold) \
+	X(rt_area_lod_shadow_threshold) \
+	X(rt_area_lod_shadow_disk) \
 	X(rt_restir_light_threshold) \
 	X(rt_restir_roughness) \
 	X(rt_restir_confidence_ratio) \

@@ -107,7 +107,126 @@ void accumulateHeitz(vec3 analytic_diffuse, vec3 analytic_specular, vec3 sample_
 }
 #endif
 
+#ifdef DIRECT_PRIMARY_RADIUS_SPLIT
+// This uniform branch is only available to primary direct lighting. Reservoir
+// shading and secondary bounces keep the original LTC evaluator.
+bool areaLodEnabled() {
+    return (ubo.ubo.renderer_flags & RENDERER_FLAG_AREA_LOD) != 0u;
+}
+
+bool areaLodUseDistant(float area, float distance2, vec3 center) {
+    const float relative_distance = sqrt(distance2 * ubo.ubo.area_lod.x / max(area, 1e-8));
+    const float weight = smoothstep(0.75, 1.0, relative_distance);
+    if (weight <= 0.0) {
+        return false;
+    }
+    if (weight >= 1.0) {
+        return true;
+    }
+#ifdef HEITZ_SHADOWS
+    const float noise = heitzLightDither();
+#else
+    const float noise = rand01();
+#endif
+    // Shift blue noise independently for each light without correlating the
+    // choice with its shadow-surface sample. Evaluate exactly one shading model.
+    const float shift = float(xxhash32(floatBitsToUint(center)) & 65535u) / 65536.0;
+    return fract(noise + shift) < weight;
+}
+
+void ltcEvaluateDistant(vec3 color, vec3 L, float solid_angle, float diffuse_scale, float specular_scale,
+                        vec3 N, vec3 V, MaterialProperties material, out vec3 diffuse, out vec3 specular) {
+    diffuse = color * (solid_angle * kOneOverPi * diffuse_scale * max(dot(N, L), 0.0)) *
+              ltcDiffuseAmplitude(L, V, material);
+    specular = vec3(0.0);
+    const float ndotv = clamp(dot(N, V), 0.0, 1.0);
+    if (ndotv <= 1e-5 || solid_angle <= 0.0) {
+        return;
+    }
+
+    vec3 amplitude;
+    const mat3 transform = ltcSpecularTransform(N, V, ndotv, material, amplitude);
+    const vec3 transformed = transform * L;
+    const float length2 = max(dot(transformed, transformed), 1e-20);
+    // Map the angular footprint through the LTC solid-angle Jacobian, then
+    // replace it by an equal-solid-angle cap. Unlike a punctual BRDF evaluation,
+    // this keeps a finite highlight on smooth surfaces. In the far-field limit
+    // it converges to the same LTC density as the polygon edge integral.
+    const float jacobian = abs(determinant(transform)) / (length2 * sqrt(length2));
+    const float cap_area = clamp(solid_angle * jacobian * kOneOverPi, 0.0, 2.0);
+    const float sin_radius2 = cap_area * (1.0 - 0.25 * cap_area);
+    specular = color * amplitude * specular_scale *
+               ltcHorizonIntegral(transformed.z * inversesqrt(length2), sin_radius2);
+}
+
+bool areaLodBelowThreshold(vec3 diffuse, vec3 specular) {
+    // Peak RGB preserves saturated highlights as well as diffuse illumination.
+    const vec3 contribution = max(diffuse, vec3(0.0)) + max(specular, vec3(0.0));
+    return max(contribution.x, max(contribution.y, contribution.z)) <= ubo.ubo.area_lod.y;
+}
+
+vec2 areaLodShadowRandom() {
+#ifdef HEITZ_SHADOWS
+    return heitzLightRandom().xy;
+#else
+    return vec2(rand01(), rand01());
+#endif
+}
+
+void accumulateAreaLod(vec3 unshadowed_diffuse, vec3 unshadowed_specular, bool visible,
+                          inout vec3 diffuse, inout vec3 specular) {
+#ifdef HEITZ_SHADOWS
+    // The cheap shadow sample supplies a visibility approximation for both
+    // lobes. Keep S_N and U_N matched for the existing shadow reconstruction.
+    accumulateHeitz(unshadowed_diffuse, unshadowed_specular, unshadowed_diffuse, unshadowed_specular,
+                    visible, diffuse, specular);
+#else
+    if (visible) {
+        diffuse += unshadowed_diffuse;
+        specular += unshadowed_specular;
+    }
+#endif
+}
+#endif
+
 #if LIGHT_POLYGON && LIGHT_POLYGON_ANALYTIC
+bool ltcEvaluatePolygon(PolygonLight poly, vec3 P, vec3 N, vec3 V, MaterialProperties material,
+                        out vec3 analytic_diffuse, out vec3 analytic_specular) {
+    analytic_diffuse = analytic_specular = vec3(0.0);
+    const uint offset = poly.vertices_count_offset & 0xffffu;
+    const uint count = min(poly.vertices_count_offset >> 16, 8u);
+    const float ndotv = clamp(dot(N, V), 0.0, 1.0);
+    vec3 amplitude;
+    const mat3 transform = ltcSpecularTransform(N, V, ndotv, material, amplitude);
+    vec3 previous = normalize(lights.m.polygon_vertices[offset + count - 1u].xyz - P);
+    vec3 previous_ltc = normalize(transform * previous);
+    vec3 diffuse_sum = vec3(0.0), specular_sum = vec3(0.0);
+    float max_elevation = -1.0;
+
+    for (uint i = 0u; i < count; ++i) {
+        const vec3 current = normalize(lights.m.polygon_vertices[offset + i].xyz - P);
+        const vec3 current_ltc = normalize(transform * current);
+
+        diffuse_sum += ltcIntegrateEdge(previous, current);
+        specular_sum += ltcIntegrateEdge(previous_ltc, current_ltc);
+        max_elevation = max(max_elevation, dot(N, current));
+        previous = current;
+        previous_ltc = current_ltc;
+    }
+    if (max_elevation <= 0.0) {
+        return false;
+    }
+
+    const float len = length(diffuse_sum);
+    const float projected = ltcHorizonIntegral(dot(N, diffuse_sum) / max(len, 1e-8), len);
+    // Preserve the diffuse scale of the experimental polygon evaluator.
+    analytic_diffuse =
+        poly.emissive * projected * (2.0 * kOneOverPi) * ltcDiffuseAmplitude(normalize(poly.center - P), V, material);
+    analytic_specular =
+        ndotv > 1e-5 ? poly.emissive * amplitude * ltcContourIntegral(specular_sum) : vec3(0.0);
+    return true;
+}
+
 void accumulatePolygonLightLtc(PolygonLight poly, vec3 P, vec3 N, vec3 V, MaterialProperties material,
                                inout vec3 diffuse, inout vec3 specular) {
     const uint offset = poly.vertices_count_offset & 0xffffu;
@@ -116,6 +235,50 @@ void accumulatePolygonLightLtc(PolygonLight poly, vec3 P, vec3 N, vec3 V, Materi
     if (count < 3u || dot(poly.plane, vec4(P, 1.0)) <= 0.01) {
         return;
     }
+
+    vec3 analytic_diffuse, analytic_specular;
+    bool lod_full = false;
+#ifdef DIRECT_PRIMARY_RADIUS_SPLIT
+    if (areaLodEnabled()) {
+        const vec3 delta = poly.center - P;
+        const float distance2 = max(dot(delta, delta), 1e-8);
+        if (areaLodUseDistant(poly.area, distance2, poly.center)) {
+            const vec3 L = delta * inversesqrt(distance2);
+            // PolygonLight.area stores twice the geometric area. The existing
+            // polygon diffuse additionally uses 2/pi; specular does not.
+            const float solid_angle = 0.5 * poly.area * max(-dot(poly.plane.xyz, L), 0.0) / distance2;
+            ltcEvaluateDistant(poly.emissive, L, solid_angle, 2.0 * kOneOverPi, 1.0,
+                                N, V, material, analytic_diffuse, analytic_specular);
+            if (areaLodBelowThreshold(analytic_diffuse, analytic_specular)) {
+                return;
+            }
+
+            // No vertex reads or triangle walk. Center shadows are the default;
+            // the optional equal-area disk keeps a finite shadow footprint.
+            vec3 shadow_offset = delta;
+            if (ubo.ubo.area_lod.z != 0.0) {
+                const vec2 xi = areaLodShadowRandom();
+                const float radius = sqrt(max(0.5 * poly.area * kOneOverPi * xi.x, 0.0));
+                const float phi = 2.0 * kPi * xi.y;
+                const mat3 basis = orthonormalBasisZ(poly.plane.xyz);
+                shadow_offset += radius * (basis[0] * cos(phi) + basis[1] * sin(phi));
+            }
+            const float shadow_distance = length(shadow_offset);
+            if (shadow_distance <= 1e-6) {
+                return;
+            }
+            accumulateAreaLod(analytic_diffuse, analytic_specular,
+                                !shadowed(P, shadow_offset / shadow_distance, shadow_distance), diffuse, specular);
+            return;
+        }
+        // Full LTC is also tested before sampling or tracing the shadow ray.
+        if (!ltcEvaluatePolygon(poly, P, N, V, material, analytic_diffuse, analytic_specular) ||
+            areaLodBelowThreshold(analytic_diffuse, analytic_specular)) {
+            return;
+        }
+        lod_full = true;
+    }
+#endif
 
 #ifdef HEITZ_SHADOWS
     const vec3 shadow_random = heitzLightRandom();
@@ -195,35 +358,9 @@ void accumulatePolygonLightLtc(PolygonLight poly, vec3 P, vec3 N, vec3 V, Materi
 #endif
 #endif
 
-    const float ndotv = clamp(dot(N, V), 0.0, 1.0);
-    vec3 amplitude;
-    const mat3 transform = ltcSpecularTransform(N, V, ndotv, material, amplitude);
-    vec3 previous = normalize(lights.m.polygon_vertices[offset + count - 1u].xyz - P);
-    vec3 previous_ltc = normalize(transform * previous);
-    vec3 diffuse_sum = vec3(0.0), specular_sum = vec3(0.0);
-    float max_elevation = -1.0;
-
-    for (uint i = 0u; i < count; ++i) {
-        const vec3 current = normalize(lights.m.polygon_vertices[offset + i].xyz - P);
-        const vec3 current_ltc = normalize(transform * current);
-
-        diffuse_sum += ltcIntegrateEdge(previous, current);
-        specular_sum += ltcIntegrateEdge(previous_ltc, current_ltc);
-        max_elevation = max(max_elevation, dot(N, current));
-        previous = current;
-        previous_ltc = current_ltc;
-    }
-    if (max_elevation <= 0.0) {
+    if (!lod_full && !ltcEvaluatePolygon(poly, P, N, V, material, analytic_diffuse, analytic_specular)) {
         return;
     }
-
-    const float len = length(diffuse_sum);
-    const float projected = ltcHorizonIntegral(dot(N, diffuse_sum) / max(len, 1e-8), len);
-    // Preserve the diffuse scale of the experimental polygon evaluator.
-    vec3 analytic_diffuse =
-        poly.emissive * projected * (2.0 * kOneOverPi) * ltcDiffuseAmplitude(normalize(poly.center - P), V, material);
-    const vec3 analytic_specular =
-        ndotv > 1e-5 ? poly.emissive * amplitude * ltcContourIntegral(specular_sum) : vec3(0.0);
 #ifdef HEITZ_SHADOWS
     const vec3 L = shadow_offset / shadow_dist;
     vec3 sample_diffuse, sample_specular;
@@ -250,6 +387,38 @@ float ltcSpotAttenuation(PointLight light, vec3 direction) {
         return 0.0;
     }
     return spot < inner ? (spot - outer) / (inner - outer) : 1.0;
+}
+
+void ltcEvaluatePoint(PointLight light, vec3 axis, float sin_radius2, float cos_radius, float attenuation,
+                      vec3 N, vec3 V, MaterialProperties material,
+                      out vec3 analytic_diffuse, out vec3 analytic_specular) {
+    const float elevation = clamp(dot(N, axis), -1.0, 1.0);
+    const float sin_radius = sqrt(sin_radius2);
+    const vec3 color = light.color_stopdot.rgb * attenuation;
+    analytic_diffuse = color * ltcHorizonIntegral(elevation, sin_radius2) * ltcDiffuseAmplitude(axis, V, material);
+
+    const float ndotv = clamp(dot(N, V), 0.0, 1.0);
+    analytic_specular = vec3(0.0);
+
+    if (ndotv > 1e-5) {
+        // Approximate the apparent disk by its inscribed octagon in LTC space.
+        const vec2 ring[8] =
+            vec2[8](vec2(1.0, 0.0), vec2(0.70710678), vec2(0.0, 1.0), vec2(-0.70710678, 0.70710678), vec2(-1.0, 0.0),
+                    vec2(-0.70710678), vec2(0.0, -1.0), vec2(0.70710678, -0.70710678));
+        vec3 amplitude;
+        const mat3 basis = orthonormalBasisZ(axis);
+        const mat3 transform = ltcSpecularTransform(N, V, ndotv, material, amplitude) * basis;
+        vec3 previous = normalize(transform * vec3(ring[7] * sin_radius, cos_radius));
+        vec3 sum = vec3(0.0);
+
+        for (int i = 0; i < 8; ++i) {
+            const vec3 current = normalize(transform * vec3(ring[i] * sin_radius, cos_radius));
+
+            sum += ltcIntegrateEdge(previous, current);
+            previous = current;
+        }
+        analytic_specular = color * amplitude * ltcContourIntegral(sum);
+    }
 }
 
 void accumulatePointLightLtc(PointLight light, vec3 P, vec3 N, vec3 V, MaterialProperties material, inout vec3 diffuse,
@@ -282,6 +451,37 @@ void accumulatePointLightLtc(PointLight light, vec3 P, vec3 N, vec3 V, MaterialP
     if (elevation <= -sin_radius || attenuation <= 0.0) {
         return;
     }
+
+    vec3 analytic_diffuse, analytic_specular;
+    bool lod_full = false;
+#ifdef DIRECT_PRIMARY_RADIUS_SPLIT
+    if (areaLodEnabled() && !environment && light.full_direct == 0u) {
+        if (areaLodUseDistant(kPi * light.origin_r2.w, distance * distance, light.origin_r2.xyz)) {
+            const float solid_angle = 2.0 * kPi * sin_radius2 / max(1.0 + cos_radius, 1e-8);
+            // Preserve the inscribed-octagon area of the full point LTC path.
+            ltcEvaluateDistant(light.color_stopdot.rgb * attenuation, axis, solid_angle, 1.0,
+                                2.0 * sqrt(2.0) * kOneOverPi, N, V, material,
+                                analytic_diffuse, analytic_specular);
+            if (areaLodBelowThreshold(analytic_diffuse, analytic_specular)) {
+                return;
+            }
+            vec3 shadow_direction = axis;
+            if (ubo.ubo.area_lod.z != 0.0) {
+                shadow_direction = normalize(orthonormalBasisZ(axis) *
+                                               sampleConeZ(areaLodShadowRandom(), cos_radius));
+            }
+            accumulateAreaLod(analytic_diffuse, analytic_specular,
+                                !shadowed(P, shadow_direction, distance + shadow_offset_fudge), diffuse, specular);
+            return;
+        }
+        ltcEvaluatePoint(light, axis, sin_radius2, cos_radius, attenuation, N, V, material,
+                         analytic_diffuse, analytic_specular);
+        if (areaLodBelowThreshold(analytic_diffuse, analytic_specular)) {
+            return;
+        }
+        lod_full = true;
+    }
+#endif
 
     const mat3 basis = orthonormalBasisZ(axis);
     vec3 shadow_direction;
@@ -328,29 +528,9 @@ void accumulatePointLightLtc(PointLight light, vec3 P, vec3 N, vec3 V, MaterialP
 #endif
 
 #endif
-    const vec3 color = light.color_stopdot.rgb * attenuation;
-    vec3 analytic_diffuse = color * ltcHorizonIntegral(elevation, sin_radius2) * ltcDiffuseAmplitude(axis, V, material);
-
-    const float ndotv = clamp(dot(N, V), 0.0, 1.0);
-    vec3 analytic_specular = vec3(0.0);
-
-    if (ndotv > 1e-5) {
-        // Approximate the apparent disk by its inscribed octagon in LTC space.
-        const vec2 ring[8] =
-            vec2[8](vec2(1.0, 0.0), vec2(0.70710678), vec2(0.0, 1.0), vec2(-0.70710678, 0.70710678), vec2(-1.0, 0.0),
-                    vec2(-0.70710678), vec2(0.0, -1.0), vec2(0.70710678, -0.70710678));
-        vec3 amplitude;
-        const mat3 transform = ltcSpecularTransform(N, V, ndotv, material, amplitude) * basis;
-        vec3 previous = normalize(transform * vec3(ring[7] * sin_radius, cos_radius));
-        vec3 sum = vec3(0.0);
-
-        for (int i = 0; i < 8; ++i) {
-            const vec3 current = normalize(transform * vec3(ring[i] * sin_radius, cos_radius));
-
-            sum += ltcIntegrateEdge(previous, current);
-            previous = current;
-        }
-        analytic_specular = color * amplitude * ltcContourIntegral(sum);
+    if (!lod_full) {
+        ltcEvaluatePoint(light, axis, sin_radius2, cos_radius, attenuation, N, V, material,
+                         analytic_diffuse, analytic_specular);
     }
 #ifdef HEITZ_SHADOWS
     vec3 sample_diffuse, sample_specular;
