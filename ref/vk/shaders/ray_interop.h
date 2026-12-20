@@ -127,6 +127,9 @@ struct Material {
 	float height_scale;
 	float height_center;
 
+	// x: enabled, y: units per tile, z: blend exponent, w: reserved.
+	vec4 triplanar;
+
 	vec4 base_color;
 	vec4 liquid_fog; // Texture fog RGB and exponential density; zero for non-liquids.
 };

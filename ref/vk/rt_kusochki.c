@@ -110,6 +110,7 @@ static void applyMaterialToKusok(vk_kusok_data_t* kusok, const vk_render_geometr
 		.ao_strength = mat->ao_strength,
 		.height_scale = mat->height_scale,
 		.height_center = mat->height_center,
+		.triplanar = { mat->triplanar ? 1.f : 0.f, mat->triplanar_size, mat->triplanar_blend, 0.f },
 		.refraction_ior = mat->refraction_ior,
 		.wave_scale = mat->wave_scale,
 		.wave_strength = mat->wave_strength,

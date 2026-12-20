@@ -54,6 +54,10 @@ struct Geometry {
 	vec3 normal_geometry;
 	vec3 normal_shading;
 	vec4 tangent;
+	// Derived at the hit, never stored in the vertex/G-buffer layout.
+	mat3 object_to_world;
+	vec3 footprint_u_object;
+	vec3 footprint_v_object;
 
 	int kusok_index;
 };
@@ -123,6 +127,7 @@ Geometry readHitGeometry(vec2 bary, float ray_cone_width) {
 
 	// NOTE: only support rotations, for arbitrary transform would need to do transpose(inverse(mat3(gl_ObjectToWorldEXT)))
 	const mat3 normalTransform = mat3(objectToWorld); // mat3(gl_ObjectToWorldEXT);
+	geom.object_to_world = normalTransform;
 	geom.normal_shading = normalize(normalTransform * baryMix(
 		GET_VERTEX(vi1).normal,
 		GET_VERTEX(vi2).normal,
@@ -167,6 +172,20 @@ Geometry readHitGeometry(vec2 bary, float ray_cone_width) {
 	}
 
 	geom.uv_lods = computeAnisotropicEllipseAxes(geom.pos, geom.normal_geometry, ray_direction, ray_cone_width * hit_t, pos, uvs, geom.uv);
+	geom.footprint_u_object = vec3(0);
+	geom.footprint_v_object = vec3(0);
+	if (kusok.material.triplanar.x > 0.0) {
+		// A stable cone footprint also at normal incidence, where the projected ray is zero.
+		vec3 footprint_axis = ray_direction - geom.normal_geometry * dot(ray_direction, geom.normal_geometry);
+		if (dot(footprint_axis, footprint_axis) < 1e-8)
+			footprint_axis = cross(geom.normal_geometry,
+				abs(geom.normal_geometry.z) < 0.9 ? vec3(0, 0, 1) : vec3(0, 1, 0));
+		footprint_axis = normalize(footprint_axis);
+		const float radius = ray_cone_width * hit_t;
+		geom.footprint_u_object = transpose(normalTransform) * footprint_axis * radius /
+			max(abs(dot(ray_direction, geom.normal_geometry)), 0.0001);
+		geom.footprint_v_object = transpose(normalTransform) * cross(geom.normal_geometry, footprint_axis) * radius;
+	}
 
 	return geom;
 }

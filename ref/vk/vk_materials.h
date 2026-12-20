@@ -34,6 +34,14 @@ typedef struct r_vk_material_s {
 	float refraction_ior; // 0: vanilla alpha blending; >=1: physical reflection/transmission.
 	float wave_scale;
 	float wave_strength;
+	// Opt-in CPU brush smoothing. Equal nonzero groups join across texture names.
+	int smooth_group;
+	float smooth_area_power;
+	qboolean smooth_unlimited;
+	// Shader projection only; original brush UVs and vertex layout are unchanged.
+	qboolean triplanar;
+	float triplanar_size;
+	float triplanar_blend;
 } r_vk_material_t;
 
 typedef struct { int index; } r_vk_material_ref_t;

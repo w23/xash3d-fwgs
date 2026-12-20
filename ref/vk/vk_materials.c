@@ -32,6 +32,8 @@ static r_vk_material_t k_default_material = {
 	.refraction_ior = 0.f,
 	.wave_scale = 1.f,
 	.wave_strength = 0.f,
+	.triplanar_size = 128.f,
+	.triplanar_blend = 4.f,
 	.base_color = { 1.f, 1.f, 1.f, 1.f },
 };
 
@@ -452,6 +454,34 @@ static void loadMaterialsFromFile( const char *filename, int depth ) {
 					current_material.ao_strength = strength;
 				else
 					ERR("Invalid ao_strength '%s' in material '%s' (expected 0..1)", value, name);
+			} else if (Q_stricmp(key, "smooth_group") == 0) {
+				int group;
+				if (sscanf(value, "%d", &group) == 1 && group >= 0)
+					current_material.smooth_group = group;
+				else
+					ERR("Invalid smooth_group '%s' in material '%s'", value, name);
+			} else if (Q_stricmp(key, "smooth_unlimited") == 0 || Q_stricmp(key, "triplanar") == 0) {
+				int enabled;
+				if (sscanf(value, "%d", &enabled) == 1 && (enabled == 0 || enabled == 1)) {
+					if (Q_stricmp(key, "triplanar") == 0)
+						current_material.triplanar = enabled;
+					else
+						current_material.smooth_unlimited = enabled;
+				} else
+					ERR("Invalid %s '%s' in material '%s' (expected 0 or 1)", key, value, name);
+			} else if (Q_stricmp(key, "smooth_area_power") == 0 ||
+				Q_stricmp(key, "triplanar_size") == 0 || Q_stricmp(key, "triplanar_blend") == 0) {
+				float setting;
+				const qboolean area = Q_stricmp(key, "smooth_area_power") == 0;
+				const qboolean size = Q_stricmp(key, "triplanar_size") == 0;
+				const float minimum = area ? 0.f : (size ? 0.001f : 1.f);
+				const float maximum = area ? 1.f : (size ? 65504.f : 16.f);
+				if (sscanf(value, "%f", &setting) == 1 && setting >= minimum && setting <= maximum) {
+					if (area) current_material.smooth_area_power = setting;
+					else if (size) current_material.triplanar_size = setting;
+					else current_material.triplanar_blend = setting;
+				} else
+					ERR("Invalid %s '%s' in material '%s' (expected %g..%g)", key, value, name, minimum, maximum);
 			} else if (Q_stricmp(key, "height_scale") == 0) {
 				float scale;
 				if (sscanf(value, "%f", &scale) == 1 && scale >= 0.f && scale <= 65504.f)

@@ -11,6 +11,7 @@
 #include "vk_geometry.h"
 #include "vk_light.h"
 #include "vk_mapents.h"
+#include "brush_smoothing.h"
 #include "r_decals.h"
 #include "r_speeds.h"
 #include "vk_logs.h"
@@ -126,6 +127,8 @@ static struct {
 
 		int vertices_capacity;
 		conn_vertex_t *vertices;
+		int *material_offsets;
+		vec3_t *material_normals;
 	} conn;
 } g_brush;
 
@@ -161,6 +164,12 @@ qboolean R_BrushInit( void )
 void R_BrushShutdown( void ) {
 	if (g_brush.conn.edges)
 		Mem_Free(g_brush.conn.edges);
+	if (g_brush.conn.vertices)
+		Mem_Free(g_brush.conn.vertices);
+	if (g_brush.conn.material_offsets)
+		Mem_Free(g_brush.conn.material_offsets);
+	if (g_brush.conn.material_normals)
+		Mem_Free(g_brush.conn.material_normals);
 }
 
 // speed up sin calculations
@@ -1153,6 +1162,32 @@ typedef struct {
 	qboolean is_static;
 } fill_geometries_args_t;
 
+static const xvk_mapent_func_any_t *getModelFuncAnyPatch(const model_t *mod);
+
+// Share material resolution with CPU smoothing, including surface/entity overrides.
+static r_vk_material_t brushSurfaceMaterial(const model_t *mod, int surface_index,
+	const xvk_mapent_func_any_t *entity_patch, qboolean *white) {
+	const int tex_id = mod->surfaces[surface_index].texinfo->texture->gl_texturenum;
+	const xvk_patch_surface_t *psurf = R_VkPatchGetSurface(surface_index);
+	if (white) *white = false;
+	if (psurf && (psurf->flags & Patch_Surface_Material))
+		return R_VkMaterialGetForRef(psurf->material_ref);
+	if (entity_patch) {
+		for (int i = 0; i < entity_patch->matmap_count; ++i)
+			if (entity_patch->matmap[i].from_tex == tex_id)
+				return R_VkMaterialGetForRef(entity_patch->matmap[i].to_mat);
+		if (entity_patch->rendermode > 0) {
+			r_vk_material_t material;
+			if (R_VkMaterialGetEx(tex_id, entity_patch->rendermode, &material)) return material;
+			if (entity_patch->rendermode == kRenderTransColor) {
+				if (white) *white = true;
+				return R_VkMaterialGetForTexture(tglob.whiteTexture);
+			}
+		}
+	}
+	return R_VkMaterialGetForTexture(tex_id);
+}
+
 static void getSurfaceNormal( const msurface_t *surf, vec3_t out_normal) {
 	if( FBitSet( surf->flags, SURF_PLANEBACK ))
 		VectorNegate( surf->plane->normal, out_normal );
@@ -1392,6 +1427,87 @@ static const xvk_mapent_func_any_t *getModelFuncAnyPatch( const model_t *const m
 	return NULL;
 }
 
+typedef struct {
+	const model_t *mod;
+	const r_vk_material_t *materials;
+} brush_smooth_context_t;
+
+static int allowMaterialSmoothLink(void *context, int a, int b) {
+	const brush_smooth_context_t *ctx = context;
+	const int sa = ctx->mod->firstmodelsurface+a, sb = ctx->mod->firstmodelsurface+b;
+	for (int i = 0; i < g_map_entities.smoothing.excluded_pairs_count; i += 2) {
+		const int x = g_map_entities.smoothing.excluded_pairs[i], y = g_map_entities.smoothing.excluded_pairs[i+1];
+		if ((x == sa && y == sb) || (x == sb && y == sa)) return false;
+	}
+	// Match the existing precedence: explicit groups can override single-face exclusions.
+	for (int i = 0; i < g_map_entities.smoothing.groups_count; ++i) {
+		const xvk_smoothing_group_t *group = g_map_entities.smoothing.groups+i;
+		int found = 0;
+		for (int j = 0; j < group->count; ++j) {
+			if (group->surfaces[j] == sa) found |= 1;
+			if (group->surfaces[j] == sb) found |= 2;
+		}
+		if (found == 3) return true;
+	}
+	for (int i = 0; i < g_map_entities.smoothing.excluded_count; ++i)
+		if (g_map_entities.smoothing.excluded[i] == sa || g_map_entities.smoothing.excluded[i] == sb) return false;
+	if (ctx->materials[a].smooth_unlimited && ctx->materials[b].smooth_unlimited) return true;
+	vec3_t na, nb;
+	getSurfaceNormal(ctx->mod->surfaces+sa,na);
+	getSurfaceNormal(ctx->mod->surfaces+sb,nb);
+	return DotProduct(na,nb) >= g_map_entities.smoothing.threshold;
+}
+
+static qboolean prepareMaterialSmoothNormals(const model_t *mod, qboolean is_worldmodel,
+	const xvk_mapent_func_any_t *entity_patch) {
+	if (g_brush.conn.material_offsets) Mem_Free(g_brush.conn.material_offsets);
+	if (g_brush.conn.material_normals) Mem_Free(g_brush.conn.material_normals);
+	g_brush.conn.material_offsets = NULL;
+	g_brush.conn.material_normals = NULL;
+	const int count = mod->nummodelsurfaces;
+	if (!count) return true;
+	r_vk_material_t *materials = Mem_Calloc(vk_core.pool,sizeof(*materials)*count);
+	brush_smooth_face_t *faces = Mem_Calloc(vk_core.pool,sizeof(*faces)*count);
+	int corners = 0;
+	for (int i = 0; i < count; ++i) {
+		const int si = mod->firstmodelsurface+i;
+		const msurface_t *surf = mod->surfaces+si;
+		materials[i] = brushSurfaceMaterial(mod,si,entity_patch,NULL);
+		const brush_surface_type_e type = getSurfaceType(surf,si,is_worldmodel);
+		if (materials[i].smooth_group == 0 || (type != BrushSurface_Regular && type != BrushSurface_Animated)) continue;
+		faces[i].first = corners;
+		faces[i].count = surf->numedges;
+		faces[i].group = materials[i].smooth_group;
+		faces[i].area_power = materials[i].smooth_area_power;
+		getSurfaceNormal(surf,faces[i].normal);
+		corners += surf->numedges;
+	}
+	qboolean ok = true;
+	if (corners) {
+		vec3_t *positions = Mem_Calloc(vk_core.pool,sizeof(*positions)*corners);
+		g_brush.conn.material_offsets = Mem_Calloc(vk_core.pool,sizeof(int)*count);
+		g_brush.conn.material_normals = Mem_Calloc(vk_core.pool,sizeof(vec3_t)*corners);
+		for (int i = 0; i < count; ++i) {
+			g_brush.conn.material_offsets[i] = faces[i].group ? faces[i].first : -1;
+			const msurface_t *surf = mod->surfaces+mod->firstmodelsurface+i;
+			for (int j = 0; j < faces[i].count; ++j) {
+				const int directed = mod->surfedges[surf->firstedge+j];
+				const medge16_t *edge = mod->edges16+(directed >= 0 ? directed : -directed);
+				VectorCopy(mod->vertexes[edge->v[directed >= 0 ? 0 : 1]].position,positions[faces[i].first+j]);
+			}
+		}
+		brush_smooth_context_t context = {mod,materials};
+		ok = Brush_ComputeSmoothNormals(faces,count,positions,corners,g_brush.conn.material_normals,
+			allowMaterialSmoothLink,&context);
+		DEBUG("Material smoothing: model=%s corners=%d result=%d",mod->name,corners,ok);
+		Mem_Free(positions);
+		if (!ok) ERR("Cannot allocate material smoothing topology for %s",mod->name);
+	}
+	Mem_Free(materials);
+	Mem_Free(faces);
+	return ok;
+}
+
 static void surfaceHandleEmissive(SurfaceHandleEmissiveArgs args) {
 	VectorClear(args.model_geometry->emissive);
 
@@ -1489,6 +1605,7 @@ static qboolean fillBrushSurfaces(fill_geometries_args_t args) {
 	}
 
 	connectVertices(args.mod, entity_patch ? entity_patch->smooth_entire_model : false);
+	if (!prepareMaterialSmoothNormals(args.mod,args.is_worldmodel,entity_patch)) return false;
 
 	// Load sorted by gl_texturenum
 	// TODO this does not make that much sense in vulkan (can sort later)
@@ -1570,39 +1687,9 @@ static qboolean fillBrushSurfaces(fill_geometries_args_t args) {
 			}
 
 			model_geometry->ye_olde_texture = orig_tex_id;
-			qboolean material_assigned = false;
-
-			if (psurf && (psurf->flags & Patch_Surface_Material)) {
-				model_geometry->material = R_VkMaterialGetForRef(psurf->material_ref);
-				material_assigned = true;
-			}
-
-			if (!material_assigned && entity_patch) {
-				for (int i = 0; i < entity_patch->matmap_count; ++i) {
-					if (entity_patch->matmap[i].from_tex == orig_tex_id) {
-						model_geometry->material = R_VkMaterialGetForRef(entity_patch->matmap[i].to_mat);
-						DEBUG("  Assigning entity_patch/material[%d] for surf=%d to mat ref=%d",
-							i, surface_index, entity_patch->matmap[i].to_mat.index);
-						material_assigned = true;
-						break;
-					}
-				}
-
-				if (!material_assigned && entity_patch->rendermode > 0) {
-					material_assigned = R_VkMaterialGetEx(tex_id, entity_patch->rendermode, &model_geometry->material);
-					if (!material_assigned && entity_patch->rendermode == kRenderTransColor) {
-						// TransColor means ignore textures and draw just color
-						model_geometry->material = R_VkMaterialGetForTexture(tglob.whiteTexture);
-						model_geometry->ye_olde_texture = tglob.whiteTexture;
-						material_assigned = true;
-					}
-				}
-			}
-
-			if (!material_assigned) {
-				model_geometry->material = R_VkMaterialGetForTexture(tex_id);
-				material_assigned = true;
-			}
+			qboolean white_material;
+			model_geometry->material = brushSurfaceMaterial(args.mod,surface_index,entity_patch,&white_material);
+			if (white_material) model_geometry->ye_olde_texture = tglob.whiteTexture;
 
 			// Make sure animated textures undergo at least the first update
 			// To update emissive and other texture states
@@ -1706,13 +1793,17 @@ static qboolean fillBrushSurfaces(fill_geometries_args_t args) {
 				}
 
 				// Compute smoothed normal if needed
-				if (!getSmoothedNormalFor(args.mod, vertex_index, surface_index, vertex.normal)) {
+				const int material_offset = g_brush.conn.material_offsets ?
+					g_brush.conn.material_offsets[surface_index-args.mod->firstmodelsurface] : -1;
+				if (material_offset >= 0) {
+					VectorCopy(g_brush.conn.material_normals[material_offset+k],vertex.normal);
+				} else if (!getSmoothedNormalFor(args.mod, vertex_index, surface_index, vertex.normal)) {
 					VectorCopy(surf_normal, vertex.normal);
 				}
 
 				{
 					const float normal_len2 = DotProduct(vertex.normal, vertex.normal);
-					if (normal_len2 < .9f) {
+					if (normal_len2 < 1e-12f || (material_offset < 0 && normal_len2 < .9f)) {
 						ERR("model=%s surf=%d vert=%d surf_normal=(%f, %f, %f) vertex.normal=(%f,%f,%f) INVALID len2=%f",
 							args.mod->name, surface_index, k,
 							surf_normal[0], surf_normal[1], surf_normal[2],

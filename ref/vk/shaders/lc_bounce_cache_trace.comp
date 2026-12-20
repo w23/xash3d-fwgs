@@ -19,6 +19,11 @@ layout(set = 0, binding = 7) uniform samplerCube skybox;
 #include "lightcache_dispatch.glsl"
 #include "lc_bounce_cache_rays.glsl"
 
+vec4 sampleTexture(uint texture_index, vec2 uv, vec4 gradients) {
+    return textureLod(textures[nonuniformEXT(texture_index)], uv, 2.0);
+}
+#include "triplanar.glsl"
+
 layout(set = 0, binding = 40, std430) readonly buffer CausticLights { LightsMetadata m; } lights;
 const float shadow_offset_fudge = 0.02;
 #include "light_common.glsl"
@@ -86,8 +91,14 @@ int traceCacheRay(vec3 position, vec3 direction, float interface_sample, out uin
     Material material = getKusok(geometry.kusok_index).material;
     ModelHeader model = getModelHeader(rayQueryGetIntersectionInstanceIdEXT(query, true));
 
-    vec3 color = textureLod(textures[nonuniformEXT(material.tex_base_color)], geometry.uv, 2.0).rgb *
-                 material.base_color.rgb * model.color.rgb;
+    vec3 color;
+    if (material.triplanar.x > 0.0) {
+        TriplanarMapping mapping = triplanarMapping(material, geometry, ray.direction, false);
+        color = sampleTriplanar(material.tex_base_color, mapping).rgb;
+    } else {
+        color = textureLod(textures[nonuniformEXT(material.tex_base_color)], geometry.uv, 2.0).rgb;
+    }
+    color *= material.base_color.rgb * model.color.rgb;
     if ((ubo.ubo.debug_flags & DEBUG_FLAG_WHITE_FURNACE) != 0u) {
         color = vec3(1);
     }

@@ -24,6 +24,7 @@ vec4 sampleTexture(uint tex_index, vec2 uv, vec4 uv_lods) {
 }
 
 #include "relief_mapping.glsl"
+#include "triplanar.glsl"
 
 struct OpticalInterface {
 	vec3 geometry_normal;
@@ -74,6 +75,10 @@ float primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload,
 	const Kusok kusok = getKusok(geom.kusok_index);
 	const Material material = kusok.material;
 	vec3 decal_position_object = geom.pos_object;
+	TriplanarMapping projection;
+	const bool triplanar = material.triplanar.x > 0.0;
+	if (triplanar)
+		projection = triplanarMapping(material, geom, rayDirection, apply_relief);
 
 	if (kusok.material.tex_base_color == TEX_BASE_SKYBOX) {
 		// Mark as non-geometry
@@ -81,18 +86,23 @@ float primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload,
 		payload.emissive.rgb = sampleSkybox(rayDirection);
 		return 1.0;
 	} else {
-		if (apply_relief) {
+		if (apply_relief && !triplanar) {
 			geom.uv = reliefMappingUV(rq, material, geom, decal_position_object);
 		}
 
-		payload.base_color_a = sampleTexture(material.tex_base_color, geom.uv, geom.uv_lods);
-		payload.material_rmxx.r = sampleTexture(material.tex_roughness, geom.uv, geom.uv_lods).r * material.roughness;
-		payload.material_rmxx.g = sampleTexture(material.tex_metalness, geom.uv, geom.uv_lods).r * material.metalness;
+		payload.base_color_a = triplanar ? sampleTriplanar(material.tex_base_color, projection) :
+			sampleTexture(material.tex_base_color, geom.uv, geom.uv_lods);
+		payload.material_rmxx.r = (triplanar ? sampleTriplanar(material.tex_roughness, projection) :
+			sampleTexture(material.tex_roughness, geom.uv, geom.uv_lods)).r * material.roughness;
+		payload.material_rmxx.g = (triplanar ? sampleTriplanar(material.tex_metalness, projection) :
+			sampleTexture(material.tex_metalness, geom.uv, geom.uv_lods)).r * material.metalness;
 
 #if !defined(RAY_BOUNCE) || defined(LIGHTCACHE_SHADING_NORMAL)
 		const uint tex_normal = material.tex_normalmap;
 		vec3 T = geom.tangent.xyz;
-		if (tex_normal > 0 && dot(T,T) > .5) {
+		if (triplanar) {
+			geom.normal_shading = triplanarNormal(material, geom, projection);
+		} else if (tex_normal > 0 && dot(T,T) > .5) {
 			T = normalize(T - dot(T, geom.normal_shading) * geom.normal_shading);
 			const vec3 B = (geom.tangent.w < 0. ? -1. : 1.) * normalize(cross(geom.normal_shading, T));
 			const mat3 TBN = mat3(T, B, geom.normal_shading);
@@ -196,7 +206,8 @@ float primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload,
 	float ao = 1.0;
 
 	if (material.tex_ao > 0u) {
-		const float texture_ao = sampleTexture(material.tex_ao, geom.uv, geom.uv_lods).r;
+		const float texture_ao = (triplanar ? sampleTriplanar(material.tex_ao, projection) :
+			sampleTexture(material.tex_ao, geom.uv, geom.uv_lods)).r;
 
 		ao = mix(1.0, texture_ao, material.ao_strength);
 	}

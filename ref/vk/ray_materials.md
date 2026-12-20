@@ -1,3 +1,66 @@
+## Brush cliff smoothing and triplanar relief
+
+These material settings are opt-in and inherited like the other material fields.
+The default path retains its existing brush smoothing, UVs and POM.
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `smooth_group` | Nonzero integer: join brush faces in this group across texture names; 0 uses legacy smoothing | `0` |
+| `smooth_unlimited` | `1`: ignore the angular threshold between two participating faces that both enable it | `0` |
+| `smooth_area_power` | `0`..`1`: area exponent for angle-weighted normals within the opted-in group | `0` |
+| `triplanar` | `1`: derive all surface-map projections in the shader, independently of brush UVs | `0` |
+| `triplanar_size` | Units per texture repeat, `0.001`..`65504` | `128` |
+| `triplanar_blend` | Projection weight exponent, `1`..`16`; larger means narrower transitions | `4` |
+
+For example, a PBR pack can enable the mode in its own cliff material:
+
+```
+"smooth_group" "1"
+"smooth_unlimited" "1"
+"smooth_area_power" "0.5"
+"triplanar" "1"
+"triplanar_size" "512"
+"triplanar_blend" "4"
+```
+
+CPU smoothing joins geometric edges, including duplicate BSP indices and partial
+edge overlaps, with a 0.001-unit positional tolerance. Point-only contact does
+not join disconnected fans. There is no fixed limit on incident faces. The
+normal weight is `corner_angle * coplanar_region_area ^ smooth_area_power`.
+Connected coplanar pieces contribute their combined area so BSP cuts do not
+reduce their influence. This reconstructs coplanar regions, not original editor
+brush identities. T-junction normals retain their unnormalized interpolation
+length until the hit shader, matching the coarse edge without changing geometry.
+Staggered cuts on opposite sides use the common endpoints of their entire
+overlapping collinear span, avoiding cyclic pairwise T-junction constraints.
+Zero normal sums use a deterministic finite fallback. Existing explicit smoothing
+exclusions still apply. Different brush models are processed separately.
+
+The original vertex layout and UVs are unchanged. Shader projections use model
+position: world brushes share map coordinates; moving brushes keep the texture
+attached to the model. Weights come from the interpolated CPU normal before
+normal mapping. Per-projection cone gradients select mip levels. Signed bases
+and shortest-arc normal-map reorientation preserve the smooth normal for neutral
+detail maps. Apply this mode to opaque brush surfaces; alpha-test traversal still
+uses original UVs. The raster renderer retains its original UV texturing.
+
+POM always marches through the weighted sum of the participating height maps.
+The weights are calculated once at the original committed hit and remain fixed
+through all 12 linear steps and 4 binary refinements. Every height evaluation
+samples the active projections at the same trial depth, producing one shared
+intersection depth; all material maps use the resulting projected UVs. This is
+not a blend of three independently found POM hits and does not use dithering.
+The virtual layer uses the smooth normal, avoiding triangle-plane discontinuities.
+Negligible projection weights are continuously removed and renormalized.
+
+As with existing relief mapping, POM runs on camera paths (including hits behind
+transparency), not reflection or light-cache rays. These paths still use the same
+triplanar coordinates and weights. Triplanar decals retain their geometric
+projection because the blended height search has no single planar UV displacement.
+Real geometry, collision, silhouettes, shadow intersections and G-buffer depth
+stay unchanged. Smoothing cannot remove geometric gaps or silhouette corners.
+Reload using `rt_debug_reload_patches` to rebuild normals and reload materials.
+
 ## Material AO and relief mapping
 
 | Key | Meaning | Default |

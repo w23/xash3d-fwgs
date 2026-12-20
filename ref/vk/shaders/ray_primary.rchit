@@ -35,6 +35,7 @@ vec4 sampleTexture(uint tex_index, vec2 uv, vec4 uv_lods) {
 }
 
 #include "relief_mapping.glsl"
+#include "triplanar.glsl"
 
 void main() {
 	Geometry geom = readHitGeometry(bary, ubo.ubo.ray_cone_width);
@@ -44,16 +45,20 @@ void main() {
 
 	const Kusok kusok = getKusok(geom.kusok_index);
 	vec3 decal_position_object = geom.pos_object;
+	const bool triplanar = kusok.material.triplanar.x > 0.0;
+	TriplanarMapping projection;
+	if (triplanar)
+		projection = triplanarMapping(kusok.material, geom, gl_WorldRayDirectionEXT, true);
 
-	if (kusok.material.tex_base_color != TEX_BASE_SKYBOX) {
+	if (kusok.material.tex_base_color != TEX_BASE_SKYBOX && !triplanar) {
 		geom.uv = reliefMappingUV(kusok.material, geom, decal_position_object);
 	}
 
 	float ao = 1.0;
 
 	if (kusok.material.tex_ao > 0u) {
-		const float texture_ao = sampleTexture(
-			kusok.material.tex_ao, geom.uv, geom.uv_lods).r;
+		const float texture_ao = (triplanar ? sampleTriplanar(kusok.material.tex_ao, projection) :
+			sampleTexture(kusok.material.tex_ao, geom.uv, geom.uv_lods)).r;
 
 		ao = mix(1.0, texture_ao, kusok.material.ao_strength);
 	}
@@ -66,13 +71,18 @@ void main() {
 		return;
 	} else {
 		const vec4 color = getModelHeader(gl_InstanceID).color * kusok.material.base_color;
-		payload.base_color_a = sampleTexture(kusok.material.tex_base_color, geom.uv, geom.uv_lods) * color;
-		payload.material_rmxx.r = sampleTexture(kusok.material.tex_roughness, geom.uv, geom.uv_lods).r * kusok.material.roughness;
-		payload.material_rmxx.g = sampleTexture(kusok.material.tex_metalness, geom.uv, geom.uv_lods).r * kusok.material.metalness;
+		payload.base_color_a = (triplanar ? sampleTriplanar(kusok.material.tex_base_color, projection) :
+			sampleTexture(kusok.material.tex_base_color, geom.uv, geom.uv_lods)) * color;
+		payload.material_rmxx.r = (triplanar ? sampleTriplanar(kusok.material.tex_roughness, projection) :
+			sampleTexture(kusok.material.tex_roughness, geom.uv, geom.uv_lods)).r * kusok.material.roughness;
+		payload.material_rmxx.g = (triplanar ? sampleTriplanar(kusok.material.tex_metalness, projection) :
+			sampleTexture(kusok.material.tex_metalness, geom.uv, geom.uv_lods)).r * kusok.material.metalness;
 
 		const uint tex_normal = kusok.material.tex_normalmap;
 		vec3 T = geom.tangent.xyz;
-		if (tex_normal > 0 && dot(T,T) > .5) {
+		if (triplanar) {
+			geom.normal_shading = triplanarNormal(kusok.material, geom, projection);
+		} else if (tex_normal > 0 && dot(T,T) > .5) {
 			T = normalize(T - dot(T, geom.normal_shading) * geom.normal_shading);
 			const vec3 B = (geom.tangent.w < 0. ? -1. : 1.) * normalize(cross(geom.normal_shading, T));
 			const mat3 TBN = mat3(T, B, geom.normal_shading);
