@@ -62,6 +62,7 @@ vec3 closestBarycentric(vec2 p, vec2 a, vec2 b, vec2 c) {
 void rasterizeTexel(LightcacheSurface k, uint id, ivec2 pix) {
     vec4 position = vec4(0), normal = vec4(0);
     vec2 sample_position = vec2(pix) + 0.5;
+    vec2 extent = vec2(imageSize(out_lc_local_position));
     float best = 1e30;
 
     for (uint i = 0u; i + 2u < k.index_count; i += 3u) {
@@ -69,7 +70,7 @@ void rasterizeTexel(LightcacheSurface k, uint id, ivec2 pix) {
         Vertex b = vertices.a[k.vertex_offset + uint(indices.a[k.index_offset + i + 1u])];
         Vertex c = vertices.a[k.vertex_offset + uint(indices.a[k.index_offset + i + 2u])];
 
-        vec2 u = a.lm_tc * 512.0, v = b.lm_tc * 512.0, w = c.lm_tc * 512.0;
+        vec2 u = a.lm_tc * extent, v = b.lm_tc * extent, w = c.lm_tc * extent;
 
         if (abs(cross2(v - u, w - u)) < 1e-10) {
             continue;
@@ -106,6 +107,7 @@ void main() {
     uint stride = gl_NumWorkGroups.x * 8u * gl_NumWorkGroups.y * 8u;
     uint invocation = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * 8u) + gl_GlobalInvocationID.x;
 
+    vec2 extent = vec2(imageSize(out_lc_local_position));
     uint count = uint(imageLoad(lc_brush_surfaces, ivec2(0)).x);
     int width = imageSize(lc_brush_surfaces).x;
 
@@ -117,9 +119,9 @@ void main() {
         bool valid = false;
 
         for (uint i = 0u; i + 2u < k.index_count; i += 3u) {
-            vec2 a = vertices.a[k.vertex_offset + uint(indices.a[k.index_offset + i])].lm_tc * 512.0;
-            vec2 b = vertices.a[k.vertex_offset + uint(indices.a[k.index_offset + i + 1u])].lm_tc * 512.0;
-            vec2 c = vertices.a[k.vertex_offset + uint(indices.a[k.index_offset + i + 2u])].lm_tc * 512.0;
+            vec2 a = vertices.a[k.vertex_offset + uint(indices.a[k.index_offset + i])].lm_tc * extent;
+            vec2 b = vertices.a[k.vertex_offset + uint(indices.a[k.index_offset + i + 1u])].lm_tc * extent;
+            vec2 c = vertices.a[k.vertex_offset + uint(indices.a[k.index_offset + i + 2u])].lm_tc * extent;
 
             float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 
@@ -136,11 +138,10 @@ void main() {
             continue;
         }
 
-        // Own only texel centers inside this surface's LM rectangle. Adjacent
-        // islands must not expand their writes into the same half-size texel.
-        // A single invocation handles the whole surface, including shared edges.
-        ivec2 first = max(ivec2(ceil(lo - 0.5)), ivec2(0));
-        ivec2 last = min(ivec2(floor(hi - 0.5)), ivec2(511));
+        // Cover every texel addressed by this surface's UVs, including its boundary.
+        // At LM resolution these rectangles belong to separate atlas allocations.
+        ivec2 first = max(ivec2(floor(lo)), ivec2(0));
+        ivec2 last = min(ivec2(floor(hi)), imageSize(out_lc_local_position) - 1);
 
         for (int y = first.y; y <= last.y; ++y) {
             for (int x = first.x; x <= last.x; ++x) {

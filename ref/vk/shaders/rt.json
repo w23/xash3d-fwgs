@@ -38,7 +38,7 @@
 				           "temporal_volume_guide", "temporal_volume_anchor", "volume_filtered"]
 			},
 			"lightcache": {
-				"fixed": [512, 512],
+				"fixed": [1024, 1024],
 				"images": [
 					"lc_local_position", "lc_local_normal", "lc_point_sh1", "lc_point_sh2",
 					"lc_direct_sh1", "lc_direct_sh2", "lc_bounce_ids", "lc_bounce_normals0",

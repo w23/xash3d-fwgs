@@ -4,7 +4,8 @@
 
 const int LC_CACHE_BOUNCE_SKY = -1;
 const int LC_CACHE_BOUNCE_REDIRECTED_SKY = -2;
-const uint LC_CACHE_HIT_INDEX_MASK = 0x7ffffu;
+const uint LC_CACHE_HIT_INDEX_MASK = 0x1fffffu;
+const uint LC_CACHE_HIT_COVERAGE_SHIFT = 21u;
 const uint LC_CACHE_PACKED_COLOR_MASK = 0x7fffffu;
 const float LC_CACHE_WATER_TRANSMISSION_STEPS = 253.0;
 
@@ -37,12 +38,12 @@ vec3 lcCacheUnpackColor(uint packed_color) {
     return vec3(mantissa) * exp2(float(packed_color >> 18u) - 21.0);
 }
 
-// ID + 2 in bits 0–18 and revealage in bits 19–26.
+// ID + 2 in bits 0–20 (1024 squared texels plus sentinel bias), revealage in bits 21–28.
 // The fixed high bits keep every payload in the normal finite float32 range.
 float lcCachePackHit(int id, float revealage) {
     uint coverage = uint(round(clamp(revealage, 0.0, 1.0) * 255.0));
 
-    return uintBitsToFloat(0x30000000u | uint(id + 2) | (coverage << 19u));
+    return uintBitsToFloat(0x40000000u | uint(id + 2) | (coverage << LC_CACHE_HIT_COVERAGE_SHIFT));
 }
 
 // Keep the blend color in the mantissa and use normal float exponents 1–254 for water transmission.

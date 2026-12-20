@@ -12,7 +12,7 @@ layout(set = 0, binding = 202, std430) readonly buffer LightcacheBrushTransforms
 
 lc_brush_transforms;
 
-const int LIGHTCACHE_SIDE = 512;
+const int LIGHTCACHE_SIDE = 1024; // Matches BLOCK_SIZE in vk_lightmap.h and the rt.json extent.
 
 bool lightcacheIsInitFrame() {
     return ubo.ubo.lightcache_init_frame == ubo.ubo.frame_counter;
@@ -22,7 +22,7 @@ bool lightcacheUpdateDisabled() {
     return (ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_LIGHTCACHE_UPDATE) != 0u;
 }
 
-ivec2 lightcachePixel(uint index, ivec2 res) {
+ivec2 lightcachePixel(uint index) {
     return ivec2(index % uint(LIGHTCACHE_SIDE), index / uint(LIGHTCACHE_SIDE));
 }
 
@@ -35,44 +35,18 @@ bool lightcacheValidPixel(ivec2 pix) {
            imageLoad(lc_local_position, pix).w > 0.0;
 }
 
-bool lightcacheInCapacity(uint index, ivec2 res) {
-    return index < uint(LIGHTCACHE_SIDE * LIGHTCACHE_SIDE) && lightcacheValidPixel(lightcachePixel(index, res));
-}
-
 uint lightcacheLookup(vec2 uv) {
     if (any(lessThan(uv, vec2(0))) || any(greaterThanEqual(uv, vec2(1)))) {
         return 0u;
     }
 
-    // Resolve the island from the nearest occupied texel in the same 2x2
-    // footprint used for interpolation. The containing texel may be empty.
-    vec2 coordinate = uv * float(LIGHTCACHE_SIDE) - 0.5;
-    ivec2 lo = ivec2(floor(coordinate));
-
-    uint encoded = 0u;
-    float best_distance2 = 1e30;
-
-    for (int i = 0; i < 4; ++i) {
-        ivec2 tap = lo + ivec2(i & 1, i >> 1);
-
-        if (!lightcacheValidPixel(tap)) {
-            continue;
-        }
-
-        vec2 delta = vec2(tap) - coordinate;
-        float distance2 = dot(delta, delta);
-
-        if (distance2 < best_distance2) {
-            best_distance2 = distance2;
-            encoded = lightcacheIndex(tap) + 1u;
-        }
-    }
-
-    return encoded;
+    // Cache texels and lightmap texels have the same coordinates.
+    ivec2 pix = ivec2(uv * float(LIGHTCACHE_SIDE));
+    return lightcacheValidPixel(pix) ? lightcacheIndex(pix) + 1u : 0u;
 }
 
 void lightcacheSurface(uint index, out vec3 P, out vec3 N) {
-    ivec2 pix = lightcachePixel(index, ivec2(LIGHTCACHE_SIDE));
+    ivec2 pix = lightcachePixel(index);
     vec4 local_position = vec4(imageLoad(lc_local_position, pix).xyz, 1.0);
     vec4 local_normal = imageLoad(lc_local_normal, pix);
     uint brush = uint(local_normal.w);
@@ -89,8 +63,8 @@ void lightcacheSurface(uint index, out vec3 P, out vec3 N) {
     P += N * 0.01;
 }
 
-bool lightcacheBilinearFootprint(uint index, vec2 uv, ivec2 res, out ivec2 taps[4], out vec4 weights) {
-    ivec2 center = lightcachePixel(index, res);
+bool lightcacheBilinearFootprint(uint index, vec2 uv, out ivec2 taps[4], out vec4 weights) {
+    ivec2 center = lightcachePixel(index);
     float island = imageLoad(lc_local_position, center).w;
 
     vec2 coordinate = uv * float(LIGHTCACHE_SIDE) - 0.5;

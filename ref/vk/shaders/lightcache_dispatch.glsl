@@ -10,11 +10,9 @@ void main() {
         return;
     }
 
-    ivec2 stride = ivec2(gl_NumWorkGroups.xy * gl_WorkGroupSize.xy);
-
-    for (int y = int(gl_GlobalInvocationID.y); y < LIGHTCACHE_SIDE; y += stride.y) {
-        for (int x = int(gl_GlobalInvocationID.x); x < LIGHTCACHE_SIDE; x += stride.x) {
-            updatePixel(ivec2(x, y));
-        }
+    ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pix, ivec2(LIGHTCACHE_SIDE)))) {
+        return;
     }
+    updatePixel(pix);
 }

@@ -51,7 +51,7 @@ vec3 lcCacheBounceHit(int id, uint packed_normal, uint packed_color, vec3 direct
         return lcCacheUnpackColor(packed_color);
     }
 
-    ivec2 target = lightcachePixel(uint(id - 1), ivec2(LIGHTCACHE_SIDE));
+    ivec2 target = lightcachePixel(uint(id - 1));
     vec3 normal = normalDecode(lcCacheUnpackNormal(packed_normal));
     SH direct = SH(imageLoad(lc_direct_sh1, target), imageLoad(lc_direct_sh2, target).xy);
     vec3 lighting = project_SH_irradiance(direct, normal);
@@ -74,7 +74,7 @@ void accumulateBounceHits(inout SH indirect, ivec2 pix, vec3 normal, uint frame,
         }
         vec3 direction = lcCacheBounceDirection(pix, i, normal, frame);
         vec3 radiance = lcCacheBounceHit(id, normals[i], colors[i], direction);
-        float revealage = float((hits[i] >> 19u) & 255u) / 255.0;
+        float revealage = float((hits[i] >> LC_CACHE_HIT_COVERAGE_SHIFT) & 255u) / 255.0;
 
         radiance = radiance * revealage + lcCacheUnpackColor(blend_color);
         accumulate_SH(indirect, irradiance_to_SH(radiance, direction), weight);

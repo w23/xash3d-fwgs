@@ -10,10 +10,10 @@ layout(set = 0, binding = 15, rgba16f) uniform readonly image2D lc_sh2;
 bool lcSamplingFootprint(vec4 uv, out ivec2 taps[4], out vec4 weights) {
     uint encoded = uv.z > 0.0 ? lightcacheLookup(uv.xy) : 0u;
 
-    if (encoded == 0u || !lightcacheInCapacity(encoded - 1u, ubo.ubo.res)) {
+    if (encoded == 0u) {
         return false;
     }
-    return lightcacheBilinearFootprint(encoded - 1u, uv.xy, ubo.ubo.res, taps, weights);
+    return lightcacheBilinearFootprint(encoded - 1u, uv.xy, taps, weights);
 }
 
 float lcCachedWaterMask(vec4 uv) {
