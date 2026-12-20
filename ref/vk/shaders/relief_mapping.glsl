@@ -5,12 +5,14 @@ const int RELIEF_LINEAR_STEPS = 12;
 const int RELIEF_BINARY_STEPS = 4;
 
 // sampleTexture uses explicit ray-cone gradients.
-// Only the material UV changes; depth and hit position stay geometric.
+// Decals use the same planar displacement; depth and hit position stay geometric.
 #ifdef RAY_QUERY
-vec2 reliefMappingUV(rayQueryEXT rq, Material material, Geometry geom) {
+vec2 reliefMappingUV(rayQueryEXT rq, Material material, Geometry geom, out vec3 decal_position_object) {
 #else
-vec2 reliefMappingUV(Material material, Geometry geom) {
+vec2 reliefMappingUV(Material material, Geometry geom, out vec3 decal_position_object) {
 #endif
+    decal_position_object = geom.pos_object;
+
     if (material.tex_height == 0u || material.height_scale <= 0.0) {
         return geom.uv;
     }
@@ -34,9 +36,12 @@ vec2 reliefMappingUV(Material material, Geometry geom) {
     const uint vi1 = uint(getIndex(first_index + 1u)) + kusok.vertex_offset;
     const uint vi2 = uint(getIndex(first_index + 2u)) + kusok.vertex_offset;
 
-    const vec3 p0 = object_to_world * vec4(GET_VERTEX(vi0).pos, 1.0);
-    const vec3 p1 = object_to_world * vec4(GET_VERTEX(vi1).pos, 1.0);
-    const vec3 p2 = object_to_world * vec4(GET_VERTEX(vi2).pos, 1.0);
+    const vec3 p0_object = GET_VERTEX(vi0).pos;
+    const vec3 p1_object = GET_VERTEX(vi1).pos;
+    const vec3 p2_object = GET_VERTEX(vi2).pos;
+    const vec3 p0 = object_to_world * vec4(p0_object, 1.0);
+    const vec3 p1 = object_to_world * vec4(p1_object, 1.0);
+    const vec3 p2 = object_to_world * vec4(p2_object, 1.0);
     const vec2 uv0 = GET_VERTEX(vi0).gl_tc;
     const vec2 uv1 = GET_VERTEX(vi1).gl_tc;
     const vec2 uv2 = GET_VERTEX(vi2).gl_tc;
@@ -76,11 +81,20 @@ vec2 reliefMappingUV(Material material, Geometry geom) {
 
     uv_span /= max(1.0, max_uv_span);
 
+    // Invert the triangle UV mapping so independently projected decals follow POM.
+    const vec2 span_weights = vec2(
+        uv_span.x * duv2.y - uv_span.y * duv2.x,
+        duv1.x * uv_span.y - duv1.y * uv_span.x) / uv_area;
+    const vec3 position_span_object =
+        (p1_object - p0_object) * span_weights.x +
+        (p2_object - p0_object) * span_weights.y;
+
     // Start on the upper boundary, in front of the geometric surface.
     const vec2 top_uv = geom.uv + uv_span * (1.0 - material.height_center);
     const float top_height = sampleTexture(material.tex_height, top_uv, geom.uv_lods).r;
 
     if (top_height >= 1.0) {
+        decal_position_object += position_span_object * (1.0 - material.height_center);
         return top_uv;
     }
 
@@ -114,6 +128,7 @@ vec2 reliefMappingUV(Material material, Geometry geom) {
         }
     }
 
+    decal_position_object += position_span_object * (1.0 - material.height_center - depth_after);
     return top_uv - uv_span * depth_after;
 }
 

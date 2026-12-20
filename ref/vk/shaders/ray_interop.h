@@ -157,6 +157,23 @@ struct Kusok {
 	STRUCT Material material;
 };
 
+#define RT_DECAL_INVALID_ID 0xffffffffu
+#define MAX_RT_DECALS 4096u
+
+struct RtDecal {
+	uint next_decal_id;
+	uint tex_base_color;
+	float roughness;
+	float metalness;
+	vec4 base_color;
+	vec4 projection_u;
+	vec4 projection_v;
+	uint tex_roughness;
+	uint tex_metalness;
+	uint tex_ao;
+	float ao_strength;
+};
+
 struct PointLight {
 	vec4 origin_r2; // vec4(center.xyz, radius²)
 	vec4 color_stopdot;

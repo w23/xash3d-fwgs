@@ -45,7 +45,6 @@ layout(set = 0, binding = 33, std430) readonly buffer Vertices { Vertex a[]; } v
 #include "volumetric_medium.glsl"
 
 #include "trace_simple_blending.glsl"
-#include "trace_decals.glsl"
 #include "skybox.glsl"
 
 struct Ray {
@@ -123,9 +122,6 @@ vec3 cachedReflection(vec3 origin, vec3 direction, float roughness, float path_l
 		RayPayloadPrimary hit = EMPTY_HIT;
 		primaryRayHit(rq, hit, path_length);
 		if (hit.hit_t.w > 0.0) {
-			if ((ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_BLENDING_FOR_BOUNCES) == 0u) {
-				traceDecals(hit);
-			}
 			return blend.rgb + blend.a * (lcCachedIrradiance(rayLightmapUV(rq), normalDecode(hit.normals_gs.zw))
 				* hit.base_color_a.rgb + hit.emissive.rgb);
 		}
@@ -225,7 +221,7 @@ vec4 tracePrimaryPath(Ray ray, out RayPayloadPrimary background, out float first
 		if (first) first_hit = hit_t;
 		RayPayloadPrimary hit = EMPTY_HIT;
 		OpticalInterface surface;
-		primaryRayHit(rq, hit, path_length, surface, true);
+		const float decal_revealage = primaryRayHit(rq, hit, path_length, surface, true, true);
 		const bool sky = hit.hit_t.w < 0.0;
 		const float segment_length = hit_t + segment_offset;
 		const float fog_distance = rtLiquidVolumetric(fog) ? segment_length : first
@@ -242,7 +238,6 @@ vec4 tracePrimaryPath(Ray ray, out RayPayloadPrimary background, out float first
 		const Material material = getKusok(kusok_index).material;
 		const ModelHeader model = getModelHeader(rayQueryGetIntersectionInstanceIdEXT(rq, true));
 		const bool dielectric = material.refraction_ior > 0.0;
-		const float decal_revealage = traceDecals(hit);
 		if (model.mode != MATERIAL_MODE_TRANSLUCENT && !dielectric) {
 			background = hit;
 			background.hit_t.w += path_length;

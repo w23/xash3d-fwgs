@@ -8,6 +8,7 @@
 #include "ray_kusochki.glsl"
 #include "rt_geometry.glsl"
 #include "color_spaces.glsl"
+#include "rt_decals.glsl"
 #include "skybox.glsl"
 #include "water_normal.glsl"
 #include "dielectric_fresnel.glsl"
@@ -61,8 +62,8 @@ OpticalInterface resolveInterface(vec3 direction, vec3 G, vec3 N, float ior) {
 	return surface;
 }
 
-void primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload,
-	float previous_distance, out OpticalInterface surface, bool apply_relief) {
+float primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload,
+	float previous_distance, out OpticalInterface surface, bool apply_relief, bool apply_decals) {
 	const float hitT = rayQueryGetIntersectionTEXT(rq, true);  //gl_HitTEXT;
 	const float cone_width = ubo.ubo.ray_cone_width * (1.0 + previous_distance / max(hitT, 0.001));
 	Geometry geom = readHitGeometry(rq, cone_width, rayQueryGetIntersectionBarycentricsEXT(rq, true));
@@ -72,15 +73,16 @@ void primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload,
 
 	const Kusok kusok = getKusok(geom.kusok_index);
 	const Material material = kusok.material;
+	vec3 decal_position_object = geom.pos_object;
 
 	if (kusok.material.tex_base_color == TEX_BASE_SKYBOX) {
 		// Mark as non-geometry
 		payload.hit_t.w = -payload.hit_t.w;
 		payload.emissive.rgb = sampleSkybox(rayDirection);
-		return;
+		return 1.0;
 	} else {
 		if (apply_relief) {
-			geom.uv = reliefMappingUV(rq, material, geom);
+			geom.uv = reliefMappingUV(rq, material, geom, decal_position_object);
 		}
 
 		payload.base_color_a = sampleTexture(material.tex_base_color, geom.uv, geom.uv_lods);
@@ -202,6 +204,11 @@ void primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload,
 	payload.material_rmxx.b = ao;
 	payload.material_rmxx.a = 0.0;
 
+	const float decal_revealage = apply_decals
+		? applyRtDecals(uint(geom.kusok_index), decal_position_object,
+			payload.base_color_a, payload.material_rmxx, payload.emissive.rgb)
+		: 1.0;
+
 	if ((ubo.ubo.debug_flags & DEBUG_FLAG_WHITE_FURNACE) != 0) {
 		// White furnace mode: everything is diffuse and white
 		payload.base_color_a.rgb = vec3(1.);
@@ -220,20 +227,22 @@ void primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload,
 		const uint hash = xxhash32(geom.kusok_index + primitive_index * 2246822519U);
 		payload.emissive.rgb = vec3(0xff & (hash>>16), 0xff & (hash>>8), 0xff & hash) / 255.;
 	}
+	return decal_revealage;
 }
 
-void primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload,
+float primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload,
 	float previous_distance, out OpticalInterface surface) {
-	primaryRayHit(rq, payload, previous_distance, surface, false);
+	return primaryRayHit(rq, payload, previous_distance, surface, false,
+		(ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_BLENDING_FOR_BOUNCES) == 0u);
 }
 
-void primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload, float previous_distance) {
+float primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload, float previous_distance) {
 	OpticalInterface surface;
-	primaryRayHit(rq, payload, previous_distance, surface);
+	return primaryRayHit(rq, payload, previous_distance, surface);
 }
 
-void primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload) {
-	primaryRayHit(rq, payload, 0.0);
+float primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload) {
+	return primaryRayHit(rq, payload, 0.0);
 }
 
 #endif // ifndef RAY_PRIMARY_HIT_GLSL_INCLUDED

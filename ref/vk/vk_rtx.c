@@ -18,6 +18,7 @@
 #include "vulkan/VCombuf.h"
 #include "vk_logs.h"
 #include "rt_kusochki.h"
+#include "rt_decals.h"
 #include "vk_mapents.h"
 
 #include "std/profiler.h"
@@ -626,6 +627,10 @@ qboolean VK_RayInit( void )
 		return false;
 	}
 
+	if (!RT_DecalsInit()) {
+		return false;
+	}
+
 	R_BrushPrepareLightcache(NULL, true);
 	reloadMeatpipe();
 	if (!g_rtx.meatpipe)
@@ -659,6 +664,7 @@ void VK_RayShutdown( void ) {
 	destroyMeatpipe();
 	R_BrushLightcacheShutdown();
 
+	RT_DecalsShutdown();
 	RT_KusochkiShutdown();
 	VK_BufferDestroy(&g_rtx.uniform.buffer);
 
