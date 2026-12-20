@@ -25,7 +25,9 @@ int R_FatPVS( const vec3_t org, float radius, byte *visbuffer, qboolean merge, q
 
 lightstyle_t *CL_GetLightStyle( int number )
 {
-	Assert( number >= 0 && number < MAX_LIGHTSTYLES );
+	if( number < 0 || number >= MAX_LIGHTSTYLES )
+		return &cl.lightstyles[0]; // do not let DLL to corrupt memory, can't return NULL here
+
 	return &cl.lightstyles[number];
 }
 
@@ -307,6 +309,7 @@ qboolean R_InitRenderAPI( void )
 	gRenderAPI.GL_LoadTexture      = ref.dllFuncs.GL_LoadTexture;
 	gRenderAPI.GL_FreeTexture      = ref.dllFuncs.GL_FreeTexture;
 	gRenderAPI.GL_Bind             = ref.dllFuncs.GL_Bind;
+	gRenderAPI.R_ClearAllDecals    = ref.dllFuncs.R_ClearAllDecals;
 
 	ref.dllFuncs.R_FillRenderAPI( &gRenderAPI );
 

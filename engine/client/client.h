@@ -266,6 +266,8 @@ typedef struct
 	resource_t	resourcesneeded;
 	resource_t	resourcelist[MAX_RESOURCES];
 	int		num_resources;
+	int		num_sent_resources;
+	byte		sent_resources_hash[16];
 
 	short		sound_index[MAX_SOUNDS];
 	short		decal_index[MAX_DECALS];
@@ -445,6 +447,7 @@ typedef struct
 	double			timeout;
 	double			timesend;	// time when request was sended
 	int			flags;	// FNETAPI_MULTIPLE_RESPONSE etc
+	int			challenge;	// GoldSrc query challenge, -1 until received
 } net_request_t;
 
 // new versions of client dlls have a single export with all callbacks
@@ -542,6 +545,18 @@ typedef struct bandwidth_test_s
 	qboolean passed;  // if test has been passed successfully
 	qboolean failed;  // if bandwidth test has been failed
 } bandwidth_test_t;
+
+#define SERVER_QUERY_BUCKETS 256
+#define SERVER_QUERY_TIMEOUT 10.0
+
+// outstanding GoldSrc server browser query
+typedef struct server_query_s
+{
+	struct server_query_s *next;
+	netadr_t adr;
+	double expire_time;
+	qboolean challenged;
+} server_query_t;
 
 typedef struct
 {
@@ -652,6 +667,10 @@ typedef struct
 
 	netadr_t serveradr;
 
+	// GoldSrc server browser queries waiting for an answer
+	server_query_t *server_queries[SERVER_QUERY_BUCKETS];
+	double server_queries_cleanup_time;
+
 	// do we accept utf8 as input
 	qboolean accept_utf8;
 
@@ -715,6 +734,7 @@ extern convar_t hud_fontrender;
 extern convar_t	hud_scale;
 extern convar_t hud_scale_minimal_width;
 extern convar_t	r_showtextures;
+extern convar_t	r_showtextures_zoom;
 extern convar_t	cl_bmodelinterp;
 extern convar_t	cl_lw;		// local weapons
 extern convar_t	cl_charset;
@@ -746,8 +766,10 @@ extern client_textmessage_t cl_textmessage[MAX_TEXTCHANNELS];
 // cl_cmds.c
 //
 void CL_Quit_f( void );
+void CL_RequestQuit( const char *reason );
 void CL_GenericShot_f( void );
-void CL_PlayCDTrack_f( void );
+void CL_CD_f( void );
+void CL_MP3_f( void );
 void CL_LevelShot_f( void );
 void CL_SetSky_f( void );
 void SCR_Viewpos_f( void );
@@ -757,6 +779,8 @@ void CL_WavePlayLen_f( void );
 // cl_custom.c
 //
 qboolean CL_CheckFile( sizebuf_t *msg, resource_t *pResource );
+void CL_ResourcePath( char *filepath, size_t size, const resource_t *pResource );
+qboolean CL_HasResourceFile( const resource_t *pResource, const char *filepath );
 void CL_AddToResourceList( resource_t *pResource, resource_t *pList );
 void CL_RemoveFromResourceList( resource_t *pResource );
 void CL_MoveToOnHandList( resource_t *pResource );
@@ -784,6 +808,24 @@ void CL_Disconnect_f( void );
 void CL_ProcessFile( qboolean successfully_received, const char *filename );
 void CL_WriteUsercmd( connprotocol_t proto, sizebuf_t *msg, int from, int to );
 void CL_SetupNetchanForProtocol( connprotocol_t proto );
+static inline int CL_GetProtocolVersion( connprotocol_t proto )
+{
+	switch( proto )
+	{
+	case PROTO_CURRENT:
+		return PROTOCOL_VERSION;
+	case PROTO_QUAKE:
+		return PROTOCOL_VERSION_QUAKE;
+	case PROTO_GOLDSRC_STEAM:
+		return PROTOCOL_GOLDSRC_STEAM_VERSION;
+	case PROTO_GOLDSRC_WON46:
+		return PROTOCOL_GOLDSRC_WON46_VERSION;
+	case PROTO_GOLDSRC_WON45:
+		return PROTOCOL_GOLDSRC_WON45_VERSION;
+	}
+
+	return PROTOCOL_VERSION;
+}
 qboolean CL_PrecacheResources( void );
 void CL_SetupOverviewParams( void );
 void CL_UpdateFrameLerp( void );
@@ -791,8 +833,11 @@ int CL_IsDevOverviewMode( void );
 void CL_SignonReply( connprotocol_t proto );
 void CL_ClearState( void );
 void CL_SetCheatState( qboolean multiplayer, qboolean allow_cheats );
-void CL_SendGoldSrcConnectPacket( netadr_t adr, int challenge, const void *ticket, size_t ticketlen );
+void CL_SendGoldSrcConnectPacket( connprotocol_t proto, netadr_t adr, int challenge, const void *ticket, size_t ticketlen );
 void CL_NotifyServerListResponse( void );
+void CL_ServerQueryTrack( netadr_t adr );
+qboolean CL_NetRequestSend( net_request_t *nr );
+void CL_Escape_f( void );
 
 //
 // cl_demo.c
@@ -907,6 +952,11 @@ static inline cl_entity_t *CL_GetEntityByIndex( int index )
 static inline model_t *CL_ModelHandle( int modelindex )
 {
 	return likely( modelindex >= 0 && modelindex < MAX_MODELS ) ? cl.models[modelindex] : NULL;
+}
+
+static inline int CL_SoundHandle( int soundindex )
+{
+	return likely( soundindex >= 0 && soundindex < MAX_SOUNDS ) ? cl.sound_index[soundindex] : 0;
 }
 
 static inline qboolean CL_IsThirdPerson( void )
@@ -1117,10 +1167,14 @@ void Con_ToggleConsole_f( void );
 void Con_ClearNotify( void );
 void Con_DrawDebug( void );
 void Con_RunConsole( void );
+qboolean Con_GetInputRect( int *x, int *y, int *w, int *h );
+qboolean Con_IsButtonAt( int x, int y );
+void Con_MouseMove( int x, int y );
 void Con_DrawConsole( void );
 void Con_DrawVersion( void );
 int Con_UtfProcessChar( int in );
 int Con_UtfProcessCharForce( int in );
+const char *Con_GetEditText( void );
 int Con_UtfMoveLeft( char *str, int pos );
 int Con_UtfMoveRight( char *str, int pos, int length );
 void Con_DefaultColor( int r, int g, int b, qboolean gameui );
@@ -1197,6 +1251,8 @@ char **GAME_EXPORT CL_GetFilesList( const char *pattern, int *numFiles, int game
 //
 qboolean Mobile_Init( void );
 void Mobile_Shutdown( void );
+void Mobile_ShakeVibrate( float amplitude, float frequency, float time );
+void Mobile_StopVibration( void );
 
 //
 // cl_securedstub.c
@@ -1234,6 +1290,7 @@ void Key_Event( int key, int down );
 void Key_Init( void );
 void Key_WriteBindings( file_t *f );
 const char *Key_GetBinding( int keynum );
+const char *Key_GetDefaultBinding( int keynum );
 void Key_SetBinding( int keynum, const char *binding );
 const char *Key_LookupBinding( const char *pBinding );
 void Key_ClearStates( void );
@@ -1241,6 +1298,9 @@ const char *Key_KeynumToString( int keynum );
 void Key_EnumCmds_f( void );
 void Key_SetKeyDest( int key_dest );
 void Key_EnableTextInput( qboolean enable, qboolean force );
+void Key_SetTextInputRect( int x, int y, int w, int h );
+void Key_SetTextInputBuffer( const char *text );
+const char *Key_GetTextInputBuffer( void );
 int Key_ToUpper( int key );
 qboolean Cmd_GetKeysList( const char *s, char *completedname, int length, qboolean print_suggestions );
 

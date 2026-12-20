@@ -43,7 +43,8 @@ void R_AllowFog( qboolean allowed )
 {
 	if( allowed )
 	{
-		if( glState.isFogEnabled && gl_fog.value )
+		// 2D mode keeps fog away from HUD, console and menu
+		if( glState.isFogEnabled && gl_fog.value && !glState.in2DMode )
 			pglEnable( GL_FOG );
 	}
 	else
@@ -236,6 +237,9 @@ qboolean R_AddEntity( struct cl_entity_s *clent, int type )
 	if( !r_drawentities->value )
 		return false; // not allow to drawing
 
+	if( !clent || !clent->model )
+		return false; // if set to invisible, skip
+
 	if( FBitSet( clent->curstate.effects, EF_NODRAW ))
 		return false; // done
 
@@ -289,14 +293,24 @@ qboolean R_AddEntity( struct cl_entity_s *clent, int type )
 
 /*
 =============
+R_SetClearColor
+=============
+*/
+static void R_SetClearColor( void )
+{
+	if( ENGINE_GET_PARM( PARM_DEV_OVERVIEW ))
+		pglClearColor( 0.0f, 1.0f, 0.0f, 1.0f ); // green background (Valve rules)
+	else pglClearColor( 0.5f, 0.5f, 0.5f, 1.0f );
+}
+
+/*
+=============
 R_Clear
 =============
 */
 static void R_Clear( int bitMask )
 {
-	if( ENGINE_GET_PARM( PARM_DEV_OVERVIEW ))
-		pglClearColor( 0.0f, 1.0f, 0.0f, 1.0f ); // green background (Valve rules)
-	else pglClearColor( 0.5f, 0.5f, 0.5f, 1.0f );
+	R_SetClearColor();
 
 	int bits = GL_DEPTH_BUFFER_BIT;
 
@@ -543,19 +557,29 @@ void R_SetupGL( qboolean set_gl_state )
 
 	if( !FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP ))
 	{
+		int scene_width, scene_height;
+
+		GL_BindSceneTarget();
+		GL_GetSceneTargetSize( &scene_width, &scene_height );
+
 		// set up viewport (main, playersetup)
-		int x = floor( RI.rvp.viewport[0] * gpGlobals->width / gpGlobals->width );
-		int x2 = ceil(( RI.rvp.viewport[0] + RI.rvp.viewport[2] ) * gpGlobals->width / gpGlobals->width );
-		int y = floor( gpGlobals->height - RI.rvp.viewport[1] * gpGlobals->height / gpGlobals->height );
-		int y2 = ceil( gpGlobals->height - ( RI.rvp.viewport[1] + RI.rvp.viewport[3] ) * gpGlobals->height / gpGlobals->height );
+		int x = RI.rvp.viewport[0] * scene_width / gpGlobals->width;
+		int x2 = (( RI.rvp.viewport[0] + RI.rvp.viewport[2] ) * scene_width + gpGlobals->width - 1 ) / gpGlobals->width;
+		int y = scene_height - RI.rvp.viewport[1] * scene_height / gpGlobals->height;
+		int y2 = scene_height - (( RI.rvp.viewport[1] + RI.rvp.viewport[3] ) * scene_height + gpGlobals->height - 1 ) / gpGlobals->height;
+
+		// the screen target is moved into place when it's presented
+		int ox = GL_RenderTargetsActive() ? 0 : tr.offset_x;
+		int oy = GL_RenderTargetsActive() ? 0 : tr.offset_y;
 
 		if( tr.rotation & 1 )
-			pglViewport( y2, x, y - y2, x2 - x );
-		else pglViewport( x, y2, x2 - x, y - y2 );
+			pglViewport( ox + y2, oy + x, y - y2, x2 - x );
+		else pglViewport( ox + x, oy + y2, x2 - x, y - y2 );
 	}
 	else
 	{
 		// envpass, mirrorpass
+		GL_BindWindowTarget();
 		pglViewport( RI.rvp.viewport[0], RI.rvp.viewport[1], RI.rvp.viewport[2], RI.rvp.viewport[3] );
 	}
 
@@ -583,11 +607,6 @@ watertexture to grab fog values from it
 static gl_texture_t *R_RecursiveFindWaterTexture( const mnode_t *node, const mnode_t *ignore, qboolean down )
 {
 	gl_texture_t *tex = NULL;
-
-	// assure the initial node is not null
-	// we could check it here, but we would rather check it
-	// outside the call to get rid of one additional recursion level
-	Assert( node != NULL );
 
 	// ignore solid nodes
 	if( node->contents == CONTENTS_SOLID )
@@ -805,11 +824,8 @@ static void R_DrawEntitiesOnList( void )
 		RI.currententity = tr.draw_list->solid_entities[i];
 		RI.currentmodel = RI.currententity->model;
 
-		if( !RI.currentmodel && RI.currententity->player && !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
+		if( !RI.currentmodel )
 			continue;
-
-		Assert( RI.currententity != NULL );
-		Assert( RI.currentmodel != NULL );
 
 		switch( RI.currentmodel->type )
 		{
@@ -840,11 +856,8 @@ static void R_DrawEntitiesOnList( void )
 		RI.currententity = tr.draw_list->solid_entities[i];
 		RI.currentmodel = RI.currententity->model;
 
-		if( !RI.currentmodel && RI.currententity->player && !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
+		if( !RI.currentmodel )
 			continue;
-
-		Assert( RI.currententity != NULL );
-		Assert( RI.currentmodel != NULL );
 
 		switch( RI.currentmodel->type )
 		{
@@ -868,6 +881,13 @@ static void R_DrawEntitiesOnList( void )
 
 	GL_CheckForErrors();
 
+#ifdef HACKS_RELATED_HLMODS
+	// Vampire Slayer leave GL_LINEAR fog with their own start/end after
+	// pfnDrawNormalTriangles; restore engine fog for the translucent
+	// entities and viewmodel drawn below.
+	R_DrawFog();
+#endif
+
 	// then draw translucent entities
 	for( int i = 0; i < tr.draw_list->num_trans_entities && !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ); i++ )
 	{
@@ -881,11 +901,8 @@ static void R_DrawEntitiesOnList( void )
 
 		if( tr.blend <= 0.0f ) continue;
 
-		if( !RI.currentmodel && RI.currententity->player && !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
+		if( !RI.currentmodel )
 			continue;
-
-		Assert( RI.currententity != NULL );
-		Assert( RI.currentmodel != NULL );
 
 		switch( RI.currentmodel->type )
 		{
@@ -1034,6 +1051,8 @@ void R_BeginFrame( qboolean clearScene )
 {
 	glConfig.softwareGammaUpdate = false;	// in case of possible fails
 
+	GL_CheckRenderTargets();
+
 	if(( gl_clear->value || ENGINE_GET_PARM( PARM_DEV_OVERVIEW )) &&
 		clearScene && ENGINE_GET_PARM( PARM_CONNSTATE ) != ca_cinematic )
 	{
@@ -1045,7 +1064,8 @@ void R_BeginFrame( qboolean clearScene )
 	R_Set2DMode( true );
 
 	// draw buffer stuff
-	pglDrawBuffer( GL_BACK );
+	if( !GL_RenderTargetsActive( ))
+		pglDrawBuffer( GL_BACK );
 
 	// update texture parameters
 	if( FBitSet( gl_texture_nearest.flags|gl_lightmap_nearest.flags|gl_texture_anisotropy.flags|gl_texture_lodbias.flags, FCVAR_CHANGED ))
@@ -1108,6 +1128,30 @@ void R_RenderFrame( const ref_viewpass_t *rvp )
 	return;
 }
 
+#if XASH_WIN32
+/*
+===============
+R_NudgePresent
+===============
+*/
+static void R_NudgePresent( void )
+{
+	// Intel's Windows OpenGL driver keeps presenting black frames for a while
+	// after an exclusive fullscreen window is restored from minimize: consuming
+	// a freshly cleared pixel right before the swap makes it present the finished
+	// frame again. The scissor test is off everywhere else in the renderer and
+	// the clear color is the one R_Clear last set, so both are restored to known
+	// values here instead of being queried back from the driver, which would
+	// force it to finish the queued work and stall the frame
+	pglEnable( GL_SCISSOR_TEST );
+	pglScissor( 0, 0, 1, 1 );
+	pglClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
+	pglClear( GL_COLOR_BUFFER_BIT );
+	pglDisable( GL_SCISSOR_TEST );
+	R_SetClearColor();
+}
+#endif // XASH_WIN32
+
 /*
 ===============
 R_EndFrame
@@ -1115,14 +1159,22 @@ R_EndFrame
 */
 void R_EndFrame( void )
 {
+	GL_PresentScreenTarget();
 #if XASH_PSVITA
 	VGL_ShimEndFrame();
 #endif
 #if !defined( XASH_GL_STATIC )
 	GL2_ShimEndFrame();
 #endif
+
 	// flush any remaining 2D bits
 	R_Set2DMode( false );
+#if XASH_PS4
+	GNM_ShimEndFrame();
+#endif
+#if XASH_WIN32
+	R_NudgePresent();
+#endif
 	gEngfuncs.GL_SwapBuffers();
 }
 

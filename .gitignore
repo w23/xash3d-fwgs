@@ -3,9 +3,11 @@
 *.so
 *.a
 *.framework
+*.xcframework
 
 # Other
 *.save
+prefix/
 
 # Qt Creator for some reason creates *.user.$version files, so exclude it too
 *.user*
@@ -333,11 +335,17 @@ build_current
 *.unsuccessfulbuild
 __pycache__
 *.pyc
+.waf*
 
 # MSVC projects
 *.vcproj
 *.sln
 *.vcxproj
+
+# vim/cscope/coc/clangd
+compile_commands.json
+cscope.out
+core
 
 # Visual Studio Code
 .vscode/*
@@ -360,6 +368,7 @@ cmake-build-*
 # some Android-specific build stuff
 3rdparty/SDL
 3rdparty/hlsdk-portable
+3rdparty/ffmpeg
 !scripts/build-ninja.py
 
 # slop

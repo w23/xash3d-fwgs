@@ -36,6 +36,7 @@ GNU General Public License for more details.
 #define DT_STRING		BIT( 7 )	// A null terminated string, sent as 8 byte chars
 #define DT_SIGNED		BIT( 8 )	// sign modificator
 #define DT_SIGNED_GS	BIT( 31 ) // GoldSrc-specific sign modificator
+#define DT_NUMERIC ( DT_BYTE|DT_SHORT|DT_FLOAT|DT_INTEGER|DT_ANGLE|DT_TIMEWINDOW_8|DT_TIMEWINDOW_BIG ) // sent with the field's bit count
 
 // helper macroses
 #define UCMD_DEF_( name, x )	#name, offsetof( usercmd_t, x ), sizeof( ((usercmd_t *)0)->x )
@@ -336,6 +337,9 @@ typedef struct delta_test_struct_t
 	uint16_t dt_short_unsigned;
 	int8_t   dt_byte_signed;
 	uint8_t  dt_byte_unsigned;
+	int32_t  dt_integer_signed_mul;
+	int16_t  dt_short_signed_mul;
+	int8_t   dt_byte_signed_mul;
 } delta_test_struct_t;
 
 #define TEST_DEF( x )	#x, offsetof( delta_test_struct_t, x ), sizeof( ((delta_test_struct_t *)0)->x )
@@ -354,6 +358,9 @@ static const delta_field_t test_fields[] =
 { TEST_DEF( dt_short_unsigned ) },
 { TEST_DEF( dt_byte_signed ) },
 { TEST_DEF( dt_byte_unsigned ) },
+{ TEST_DEF( dt_integer_signed_mul ) },
+{ TEST_DEF( dt_short_signed_mul ) },
+{ TEST_DEF( dt_byte_signed_mul ) },
 };
 #endif
 
@@ -492,8 +499,6 @@ static delta_info_t *Delta_FindStructByDelta( const delta_t *pFields )
 
 static void Delta_CustomEncode( delta_info_t *dt, const void *from, const void *to )
 {
-	Assert( dt != NULL );
-
 	// set all fields is active by default
 	for( int i = 0; i < dt->numFields; i++ )
 		dt->pFields[i].bInactive = false;
@@ -533,6 +538,21 @@ static qboolean Delta_AddField( delta_info_t *dt, const char *pName, int flags, 
 {
 	delta_t *pField;
 	int i;
+
+	if( FBitSet( flags, DT_NUMERIC ))
+	{
+		if( bits < 1 || bits > 32 )
+		{
+			Con_Printf( S_ERROR "%s: %s->%s has invalid bit count %d, ignored\n", __func__, dt->pName, pName, bits );
+			return false;
+		}
+
+		if( mul == 0.0f )
+		{
+			Con_Printf( S_WARN "%s: %s->%s has zero multiplier, using 1.0\n", __func__, dt->pName, pName );
+			mul = 1.0f;
+		}
+	}
 
 	// check for coexisting field
 	for( i = 0, pField = dt->pFields; i < dt->numFields && pField; i++, pField++ )
@@ -581,16 +601,11 @@ static qboolean Delta_AddField( delta_info_t *dt, const char *pName, int flags, 
 
 static void Delta_WriteTableField( sizebuf_t *msg, int tableIndex, const delta_t *pField )
 {
-	Assert( pField != NULL );
-
 	if( COM_StringEmptyOrNULL( pField->name ))
 		return;// not initialized ?
 
 	delta_info_t *dt = Delta_FindStructByIndex( tableIndex );
-	Assert( dt && dt->bInitialized );
-
 	int nameIndex = Delta_IndexForFieldInfo( dt->pInfo, pField->name, dt->maxFields );
-	Assert( nameIndex >= 0 && nameIndex < dt->maxFields );
 
 	MSG_BeginServerCmd( msg, svc_deltatable );
 	MSG_WriteUBitLong( msg, tableIndex, 4 ); // assume we support 16 network tables
@@ -799,26 +814,19 @@ static void Delta_ParseTable( char **delta_script, delta_info_t *dt, const char 
 {
 	string token;
 
-	// allocate the delta-structures
-	if( !dt->pFields ) dt->pFields = (delta_t *)Z_Calloc( dt->maxFields * sizeof( delta_t ));
-
-	delta_t *pField = dt->pFields;
 	dt->numFields = 0;
 
 	// assume we have handled '{'
 	while(( *delta_script = COM_ParseFile( *delta_script, token, sizeof( token ))) != NULL )
 	{
-		Assert( dt->numFields <= dt->maxFields );
+		qboolean bPost = !Q_strcmp( token, "DEFINE_DELTA_POST" );
 
-		if( !Q_strcmp( token, "DEFINE_DELTA" ))
+		if( bPost || !Q_strcmp( token, "DEFINE_DELTA" ))
 		{
-			if( Delta_ParseField( delta_script, dt, &pField[dt->numFields], false ))
-				dt->numFields++;
-		}
-		else if( !Q_strcmp( token, "DEFINE_DELTA_POST" ))
-		{
-			if( Delta_ParseField( delta_script, dt, &pField[dt->numFields], true ))
-				dt->numFields++;
+			delta_t field;
+
+			if( Delta_ParseField( delta_script, dt, &field, bPost ))
+				Delta_AddField( dt, field.name, field.flags, field.bits, field.multiplier, field.post_multiplier );
 		}
 		else if( token[0] == '}' )
 		{
@@ -836,12 +844,6 @@ static void Delta_ParseTable( char **delta_script, delta_info_t *dt, const char 
 		dt->customEncode = CUSTOM_SERVER_ENCODE;
 	else if( !Q_stricmp( encodeDll, "clientdll" ))
 		dt->customEncode = CUSTOM_CLIENT_ENCODE;
-
-	// adjust to fit memory size
-	if( dt->numFields < dt->maxFields )
-	{
-		dt->pFields = Z_Realloc( dt->pFields, dt->numFields * sizeof( delta_t ));
-	}
 
 	dt->bInitialized = true; // table is ok
 }
@@ -893,8 +895,6 @@ void Delta_Init( void )
 	delta_init = true;
 
 	delta_info_t *dt = Delta_FindStructByIndex( DT_MOVEVARS_T );
-
-	Assert( dt != NULL );
 
 	if( dt->bInitialized )
 		return;	// "movevars_t" already specified by user
@@ -1014,6 +1014,68 @@ static int Delta_ClampIntegerField( delta_t *pField, int iValue, int signbit, in
 
 /*
 =====================
+Delta_IntegerToDouble
+
+using double here as double can represent whole 32-bit integer range
+unlike float
+=====================
+*/
+static double Delta_IntegerToDouble( uint iValue, qboolean bSigned )
+{
+	return bSigned ? (double)(int)iValue : (double)iValue;
+}
+
+/*
+=====================
+Delta_IntegerFromDouble
+
+=====================
+*/
+static uint Delta_IntegerFromDouble( double value, qboolean bSigned )
+{
+	if( bSigned )
+		return (int)bound( (double)INT_MIN, value, (double)INT_MAX );
+	return (uint)bound( 0.0, value, (double)UINT_MAX );
+}
+
+/*
+=====================
+Delta_PreMultiplyInteger
+
+=====================
+*/
+static uint Delta_PreMultiplyInteger( const delta_t *pField, uint iValue, qboolean bSigned )
+{
+	if( Q_equal( pField->multiplier, 1.0 ))
+		return iValue;
+
+	return Delta_IntegerFromDouble( Delta_IntegerToDouble( iValue, bSigned ) * pField->multiplier, bSigned );
+}
+
+/*
+=====================
+Delta_PostMultiplyInteger
+
+=====================
+*/
+static uint Delta_PostMultiplyInteger( const delta_t *pField, uint iValue, qboolean bSigned )
+{
+	if( Q_equal( pField->multiplier, 1.0 ) && Q_equal( pField->post_multiplier, 1.0 ))
+		return iValue;
+
+	double value = Delta_IntegerToDouble( iValue, bSigned );
+
+	if( !Q_equal( pField->multiplier, 1.0 ))
+		value /= pField->multiplier;
+
+	if( !Q_equal( pField->post_multiplier, 1.0 ))
+		value *= pField->post_multiplier;
+
+	return Delta_IntegerFromDouble( value, bSigned );
+}
+
+/*
+=====================
 Delta_CompareField
 
 compare fields by offsets
@@ -1025,10 +1087,6 @@ static qboolean Delta_CompareField( delta_t *pField, const void *from, const voi
 	int		signbit = ( pField->flags & DT_SIGNED ) ? 1 : 0;
 	float	val_a, val_b;
 	int	fromF, toF;
-
-	Assert( pField != NULL );
-	Assert( from != NULL );
-	Assert( to != NULL );
 
 	if( pField->bInactive )
 		return true;
@@ -1158,12 +1216,9 @@ int Delta_TestBaseline( const entity_state_t *from, const entity_state_t *to, qb
 		dt = Delta_FindStructByIndex( DT_ENTITY_STATE_PLAYER_T );
 	else dt = Delta_FindStructByIndex( DT_ENTITY_STATE_T );
 
-	Assert( dt && dt->bInitialized );
-
 	countBits++; // entityType flag
 
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	// activate fields and call custom encode func
 	Delta_CustomEncode( dt, from, to );
@@ -1210,8 +1265,7 @@ static void Delta_WriteField_( sizebuf_t *msg, delta_t *pField, const void *from
 		else
 			iValue = *(uint8_t *)((int8_t *)to + pField->offset );
 
-		if( !Q_equal( pField->multiplier, 1.0 ))
-			iValue *= pField->multiplier;
+		iValue = Delta_PreMultiplyInteger( pField, iValue, signbit );
 
 		iValue = Delta_ClampIntegerField( pField, iValue, signbit, pField->bits );
 		MSG_WriteBitLong( msg, iValue, pField->bits, signbit );
@@ -1223,8 +1277,7 @@ static void Delta_WriteField_( sizebuf_t *msg, delta_t *pField, const void *from
 		else
 			iValue = *(uint16_t *)((int8_t *)to + pField->offset );
 
-		if( !Q_equal( pField->multiplier, 1.0 ))
-			iValue *= pField->multiplier;
+		iValue = Delta_PreMultiplyInteger( pField, iValue, signbit );
 
 		iValue = Delta_ClampIntegerField( pField, iValue, signbit, pField->bits );
 		MSG_WriteBitLong( msg, iValue, pField->bits, signbit );
@@ -1236,8 +1289,7 @@ static void Delta_WriteField_( sizebuf_t *msg, delta_t *pField, const void *from
 		else
 			iValue = *(uint32_t *)((int8_t *)to + pField->offset );
 
-		if( !Q_equal( pField->multiplier, 1.0 ))
-			iValue *= pField->multiplier;
+		iValue = Delta_PreMultiplyInteger( pField, iValue, signbit );
 
 		iValue = Delta_ClampIntegerField( pField, iValue, signbit, pField->bits );
 		MSG_WriteBitLong( msg, iValue, pField->bits, signbit );
@@ -1334,10 +1386,6 @@ static void Delta_CopyField( delta_t *pField, const void *from, void *to, double
 	{
 		Q_strncpy( to_field, from_field, pField->size );
 	}
-	else
-	{
-		Assert( 0 );
-	}
 }
 
 /*
@@ -1356,16 +1404,10 @@ static void Delta_ReadField_( sizebuf_t *msg, delta_t *pField, void *to, double 
 	const char	*pStr;
 	char		*pOut;
 
-	Assert( pField->multiplier != 0.0f );
-
 	if( pField->flags & DT_BYTE )
 	{
 		iValue = MSG_ReadBitLong( msg, pField->bits, bSigned );
-		if( !Q_equal( pField->multiplier, 1.0 ))
-			iValue /= pField->multiplier;
-
-		if( !Q_equal( pField->post_multiplier, 1.0 ))
-			iValue *= pField->post_multiplier;
+		iValue = Delta_PostMultiplyInteger( pField, iValue, bSigned );
 
 		if( bSigned )
 			*(int8_t *)((uint8_t *)to + pField->offset ) = iValue;
@@ -1375,11 +1417,7 @@ static void Delta_ReadField_( sizebuf_t *msg, delta_t *pField, void *to, double 
 	else if( pField->flags & DT_SHORT )
 	{
 		iValue = MSG_ReadBitLong( msg, pField->bits, bSigned );
-		if( !Q_equal( pField->multiplier, 1.0 ))
-			iValue /= pField->multiplier;
-
-		if( !Q_equal( pField->post_multiplier, 1.0 ))
-			iValue *= pField->post_multiplier;
+		iValue = Delta_PostMultiplyInteger( pField, iValue, bSigned );
 
 		if( bSigned )
 			*(int16_t *)((uint8_t *)to + pField->offset ) = iValue;
@@ -1389,11 +1427,7 @@ static void Delta_ReadField_( sizebuf_t *msg, delta_t *pField, void *to, double 
 	else if( pField->flags & DT_INTEGER )
 	{
 		iValue = MSG_ReadBitLong( msg, pField->bits, bSigned );
-		if( !Q_equal( pField->multiplier, 1.0 ))
-			iValue /= pField->multiplier;
-
-		if( !Q_equal( pField->post_multiplier, 1.0 ))
-			iValue *= pField->post_multiplier;
+		iValue = Delta_PostMultiplyInteger( pField, iValue, bSigned );
 
 		if( bSigned )
 			*(int32_t *)((uint8_t *)to + pField->offset ) = iValue;
@@ -1418,7 +1452,7 @@ static void Delta_ReadField_( sizebuf_t *msg, delta_t *pField, void *to, double 
 	}
 	else if( pField->flags & DT_ANGLE )
 	{
-		flAngle = MSG_ReadBitAngle( msg, pField->bits );
+		flAngle = MSG_ReadUBitLong( msg, pField->bits ) * ( 360.0f / (float)( 1 << pField->bits ));
 		*(float *)((byte *)to + pField->offset ) = flAngle;
 	}
 	else if( pField->flags & DT_TIMEWINDOW_8 )
@@ -1532,10 +1566,7 @@ MSG_WriteDeltaUsercmd
 void MSG_WriteDeltaUsercmd( sizebuf_t *msg, const usercmd_t *from, const usercmd_t *to )
 {
 	delta_info_t *dt = Delta_FindStructByIndex( DT_USERCMD_T );
-	Assert( dt && dt->bInitialized );
-
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	// activate fields and call custom encode func
 	Delta_CustomEncode( dt, from, to );
@@ -1555,10 +1586,7 @@ MSG_ReadDeltaUsercmd
 void MSG_ReadDeltaUsercmd( sizebuf_t *msg, const usercmd_t *from, usercmd_t *to )
 {
 	delta_info_t *dt = Delta_FindStructByIndex( DT_USERCMD_T );
-	Assert( dt && dt->bInitialized );
-
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	*to = *from;
 
@@ -1586,10 +1614,7 @@ MSG_WriteDeltaEvent
 void MSG_WriteDeltaEvent( sizebuf_t *msg, const event_args_t *from, const event_args_t *to )
 {
 	delta_info_t *dt = Delta_FindStructByIndex( DT_EVENT_T );
-	Assert( dt && dt->bInitialized );
-
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	// activate fields and call custom encode func
 	Delta_CustomEncode( dt, from, to );
@@ -1609,10 +1634,7 @@ MSG_ReadDeltaEvent
 void MSG_ReadDeltaEvent( sizebuf_t *msg, const event_args_t *from, event_args_t *to )
 {
 	delta_info_t *dt = Delta_FindStructByIndex( DT_EVENT_T );
-	Assert( dt && dt->bInitialized );
-
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	*to = *from;
 
@@ -1635,10 +1657,7 @@ qboolean MSG_WriteDeltaMovevars( sizebuf_t *msg, const movevars_t *from, const m
 	int numChanges = 0;
 
 	delta_info_t *dt = Delta_FindStructByIndex( DT_MOVEVARS_T );
-	Assert( dt && dt->bInitialized );
-
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	int startBit = msg->iCurBit;
 
@@ -1666,10 +1685,7 @@ qboolean MSG_WriteDeltaMovevars( sizebuf_t *msg, const movevars_t *from, const m
 void MSG_ReadDeltaMovevars( sizebuf_t *msg, const movevars_t *from, movevars_t *to )
 {
 	delta_info_t *dt = Delta_FindStructByIndex( DT_MOVEVARS_T );
-	Assert( dt && dt->bInitialized );
-
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	*to = *from;
 
@@ -1700,10 +1716,7 @@ void MSG_WriteClientData( sizebuf_t *msg, const clientdata_t *from, const client
 	int numChanges = 0;
 
 	delta_info_t *dt = Delta_FindStructByIndex( DT_CLIENTDATA_T );
-	Assert( dt && dt->bInitialized );
-
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	int startBit = msg->iCurBit;
 
@@ -1736,10 +1749,7 @@ void MSG_ReadClientData( sizebuf_t *msg, const clientdata_t *from, clientdata_t 
 {
 #if !XASH_DEDICATED
 	delta_info_t *dt = Delta_FindStructByIndex( DT_CLIENTDATA_T );
-	Assert( dt && dt->bInitialized );
-
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	qboolean noChanges = !MSG_ReadOneBit( msg );
 
@@ -1773,10 +1783,7 @@ void MSG_WriteWeaponData( sizebuf_t *msg, const weapon_data_t *from, const weapo
 	int numChanges = 0;
 
 	delta_info_t *dt = Delta_FindStructByIndex( DT_WEAPONDATA_T );
-	Assert( dt && dt->bInitialized );
-
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	// activate fields and call custom encode func
 	Delta_CustomEncode( dt, from, to );
@@ -1807,10 +1814,7 @@ Read the clientdata
 void MSG_ReadWeaponData( sizebuf_t *msg, const weapon_data_t *from, weapon_data_t *to, double timebase )
 {
 	delta_info_t *dt = Delta_FindStructByIndex( DT_WEAPONDATA_T );
-	Assert( dt && dt->bInitialized );
-
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	// process fields
 	for( int i = 0; i < dt->numFields; i++, pField++ )
@@ -1898,10 +1902,7 @@ void MSG_WriteDeltaEntity( const entity_state_t *from, const entity_state_t *to,
 		dt = Delta_FindStructByIndex( DT_ENTITY_STATE_T );
 	}
 
-	Assert( dt && dt->bInitialized );
-
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	if( delta_type == DELTA_STATIC )
 	{
@@ -1986,7 +1987,9 @@ qboolean MSG_ReadDeltaEntity( sizebuf_t *msg, const entity_state_t *from, entity
 		else if( baseline_offset > 0 )
 		{
 			int backup = cls.next_client_entities - baseline_offset;
-			from = &cls.packet_entities[backup % cls.num_client_entities];
+
+			if( backup >= 0 && cls.num_client_entities > 0 )
+				from = &cls.packet_entities[backup % cls.num_client_entities];
 		}
 		else
 		{
@@ -2023,7 +2026,6 @@ qboolean MSG_ReadDeltaEntity( sizebuf_t *msg, const entity_state_t *from, entity
 	}
 
 	delta_t *pField = dt->pFields;
-	Assert( pField != NULL );
 
 	// process fields
 	for( int i = 0; i < dt->numFields; i++, pField++ )
@@ -2066,7 +2068,12 @@ void Delta_ParseTableField_GS( sizebuf_t *msg )
 			ClearBits( to.fieldType, DT_SIGNED_GS );
 			SetBits( to.fieldType, DT_SIGNED );
 		}
-		Delta_AddField( dt, to.fieldName, to.fieldType, to.significant_bits, to.premultiply, to.postmultiply );
+
+		if( !Delta_AddField( dt, to.fieldName, to.fieldType, to.significant_bits, to.premultiply, to.postmultiply ))
+		{
+			Host_Error( "%s: can't add %s->%s, the server has sent broken delta tables description\n", __func__, dt->pName, to.fieldName );
+			break;
+		}
 	}
 
 	MSG_EndBitWriting( msg );
@@ -2214,6 +2221,9 @@ void Test_RunDelta( void )
 	Delta_AddField( dt, "dt_short_unsigned", DT_SHORT, 15, 0.125f, 1.0f );
 	Delta_AddField( dt, "dt_byte_signed", DT_BYTE | DT_SIGNED, 6, 1.0f, 1.0f );
 	Delta_AddField( dt, "dt_byte_unsigned", DT_BYTE, 8, 1.0f, 1.0f );
+	Delta_AddField( dt, "dt_integer_signed_mul", DT_INTEGER | DT_SIGNED, 24, 2.0f, 1.0f );
+	Delta_AddField( dt, "dt_short_signed_mul", DT_SHORT | DT_SIGNED, 16, 4.0f, 1.0f );
+	Delta_AddField( dt, "dt_byte_signed_mul", DT_BYTE | DT_SIGNED, 8, 2.0f, 1.0f );
 
 	Q_strncpy( from.dt_string, "test data check it's the same", sizeof( from.dt_string ));
 	from.dt_timewindow_big = timebase + 2.3456;
@@ -2227,6 +2237,9 @@ void Test_RunDelta( void )
 	from.dt_short_unsigned = 32131;
 	from.dt_byte_signed = 16;
 	from.dt_byte_unsigned = 218;
+	from.dt_integer_signed_mul = -412784;
+	from.dt_short_signed_mul = -1234;
+	from.dt_byte_signed_mul = -30;
 
 	MSG_Init( &msg, "test message", buffer, sizeof( buffer ));
 
@@ -2259,6 +2272,9 @@ void Test_RunDelta( void )
 	TASSERT(( from.dt_short_unsigned & ( 0xffff << 3 )) == to.dt_short_unsigned );
 	TASSERT_EQi( from.dt_byte_signed, to.dt_byte_signed );
 	TASSERT_EQi( from.dt_byte_unsigned, to.dt_byte_unsigned );
+	TASSERT_EQi( from.dt_integer_signed_mul, to.dt_integer_signed_mul );
+	TASSERT_EQi( from.dt_short_signed_mul, to.dt_short_signed_mul );
+	TASSERT_EQi( from.dt_byte_signed_mul, to.dt_byte_signed_mul );
 
 	Con_Printf( "from.dt_timewindow_big = %f\n", from.dt_timewindow_big );
 	Con_Printf( "to.dt_timewindow_big   = %f\n", to.dt_timewindow_big );
@@ -2282,5 +2298,46 @@ void Test_RunDelta( void )
 	Con_Printf( "to.dt_byte_signed   = %i\n", to.dt_byte_signed );
 	Con_Printf( "from.dt_byte_unsigned = %i\n", from.dt_byte_unsigned );
 	Con_Printf( "to.dt_byte_unsigned   = %i\n", to.dt_byte_unsigned );
+
+	// invalid fields must not get into the table
+	int idx = Delta_FindField( dt->pFields, "dt_integer_unsigned" );
+	int numFields = dt->numFields;
+
+	TASSERT( !Delta_AddField( dt, "dt_integer_unsigned", DT_INTEGER, 0, 1.0f, 1.0f ));
+	TASSERT( !Delta_AddField( dt, "dt_integer_unsigned", DT_INTEGER, 33, 1.0f, 1.0f ));
+	TASSERT_EQi( dt->pFields[idx].bits, 24 );
+	TASSERT( Delta_AddField( dt, "dt_integer_unsigned", DT_INTEGER, 16, 0.0f, 1.0f ));
+	TASSERT_EQi( dt->pFields[idx].bits, 16 );
+	TASSERT( dt->pFields[idx].multiplier == 1.0f );
+	TASSERT( Delta_AddField( dt, "dt_string", DT_STRING, 0, 0.0f, 1.0f ));
+	TASSERT_EQi( dt->numFields, numFields );
+
+	// more definitions than the struct has fields
+	char script[4096] = "";
+
+	for( int i = 0; i < dt->maxFields * 3; i++ )
+		Q_snprintf( script + Q_strlen( script ), sizeof( script ) - Q_strlen( script ), "DEFINE_DELTA( %s, DT_INTEGER, %d, 1.0 ),\n", test_fields[i % dt->maxFields].name, 1 + i % 32 );
+	Q_strncat( script, "}\n", sizeof( script ));
+
+	// section is parsed twice, like a struct defined twice in delta.lst
+	for( int i = 0; i < 2; i++ )
+	{
+		char *pscript = script;
+
+		Delta_ParseTable( &pscript, dt, "none", "null" );
+		TASSERT_EQi( dt->numFields, dt->maxFields );
+		TASSERT_EQi( dt->pFields[0].bits, 1 + ( dt->maxFields * 2 ) % 32 );
+	}
+
+	char script2[] = "DEFINE_DELTA( dt_angle, DT_ANGLE, 16, 1.0 ), DEFINE_DELTA( dt_byte_unsigned, DT_BYTE, 40, 1.0 ), DEFINE_DELTA_POST( dt_float_signed, DT_FLOAT | DT_SIGNED, 16, 0.0, 2.0 ), DEFINE_DELTA( dt_angle, DT_ANGLE, 12, 1.0 ) }";
+	char *pscript2 = script2;
+
+	Delta_ParseTable( &pscript2, dt, "none", "null" );
+	TASSERT_EQi( dt->numFields, 2 );
+	TASSERT_STR( dt->pFields[0].name, "dt_angle" );
+	TASSERT_EQi( dt->pFields[0].bits, 12 );
+	TASSERT_STR( dt->pFields[1].name, "dt_float_signed" );
+	TASSERT( dt->pFields[1].multiplier == 1.0f );
+	TASSERT( dt->pFields[1].post_multiplier == 2.0f );
 }
 #endif // XASH_ENGINE_TESTS

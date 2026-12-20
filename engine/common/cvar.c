@@ -326,8 +326,6 @@ Tell the engine parts about cvar changing
 */
 static void Cvar_Changed( convar_t *var )
 {
-	Assert( var != NULL );
-
 	// tell about changes
 	SetBits( var->flags, FCVAR_CHANGED );
 
@@ -389,7 +387,18 @@ convar_t *Cvar_Get( const char *name, const char *value, uint32_t flags, const c
 	cmd_t *cmd;
 	cmdalias_t *alias;
 
-	ASSERT( name && *name );
+	if( COM_StringEmptyOrNULL( name ))
+	{
+		Con_Printf( S_ERROR "can't register variable with an empty name\n" );
+		return NULL;
+	}
+
+	// '@' names are reserved for system cvars, so user-created ones can't use them
+	if( FBitSet( flags, FCVAR_USER_CREATED ) && name[0] == '@' )
+	{
+		Con_DPrintf( S_ERROR "can't register variable '%s', name is reserved for system cvars\n", name );
+		return NULL;
+	}
 
 	BaseCmd_FindAll( name, &cmd, &alias, &var );
 
@@ -501,7 +510,11 @@ void Cvar_RegisterVariable( convar_t *var )
 	cmd_t *cmd;
 	cmdalias_t *alias;
 
-	ASSERT( var != NULL );
+	if( !var )
+	{
+		Con_Printf( S_ERROR "%s: NULL cvar\n", __func__ );
+		return;
+	}
 
 	// first check to see if it has allready been defined
 	BaseCmd_FindAll( var->name, &cmd, &alias, &dup );
@@ -612,6 +625,49 @@ static void Cvar_SanitizeAndSet( convar_t *var, const char *value )
 	Cvar_DirectFullSet( var, fixed_string, var->flags );
 }
 
+static int ShouldSetCvar_splitstr_handler( char *prev, char *next, void *userdata )
+{
+	size_t len = next - prev;
+
+	if( !Q_strnicmp( prev, userdata, len ))
+		return 1;
+
+	return 0;
+}
+
+static qboolean Cvar_ShouldSetCvar( convar_t *v, qboolean isPrivileged )
+{
+	const char *prefixes[] = { "cl_", "gl_", "m_", "r_", "hud_", "joy_", "con_", "scr_" };
+
+	if( isPrivileged )
+		return true;
+
+	if( FBitSet( v->flags, FCVAR_PRIVILEGED ) || v->name[0] == '@' )
+		return false;
+
+	if( cl_filterstuffcmd.value <= 0.0f )
+		return true;
+
+	// check if game-specific filter exceptions should be applied
+	// TODO: for cmd exceptions, make generic function
+	if( cvar_active_filter_quirks )
+	{
+		if( Q_splitstr((char *)cvar_active_filter_quirks->cvars, ';', v->name, ShouldSetCvar_splitstr_handler ))
+			return true;
+	}
+
+	if( FBitSet( v->flags, FCVAR_FILTERABLE ))
+		return false;
+
+	for( int i = 0; i < ARRAYSIZE( prefixes ); i++ )
+	{
+		if( !Q_strnicmp( v->name, prefixes[i], Q_strlen( prefixes[i] )))
+			return false;
+	}
+
+	return true;
+}
+
 /*
 ============
 Cvar_Set2
@@ -633,22 +689,13 @@ static convar_t *Cvar_Set2( const char *var_name, const char *value )
 		// if cvar not found, create it
 		return Cvar_Get( var_name, value, FCVAR_USER_CREATED, NULL );
 	}
-	else
+	else if( !Cmd_CurrentCommandIsPrivileged( ) && !Cvar_ShouldSetCvar( var, false ))
 	{
-		if( !Cmd_CurrentCommandIsPrivileged( ))
-		{
-			if( FBitSet( var->flags, FCVAR_PRIVILEGED ))
-			{
-				Con_Printf( "%s is priveleged.\n", var->name );
-				return var;
-			}
-
-			if( cl_filterstuffcmd.value > 0.0f && FBitSet( var->flags, FCVAR_FILTERABLE ))
-			{
-				Con_Printf( "%s is filterable.\n", var->name );
-				return var;
-			}
-		}
+		// set command is not privileged itself, but it must respect
+		// the same restrictions as direct cvar commands in unprivileged mode
+		qboolean privileged = FBitSet( var->flags, FCVAR_PRIVILEGED ) || var->name[0] == '@';
+		Con_Printf( "%s is %s.\n", var->name, privileged ? "priveleged" : "filterable" );
+		return var;
 	}
 
 	// use this check to prevent acessing for unexisting fields
@@ -701,12 +748,17 @@ void GAME_EXPORT Cvar_DirectSet( convar_t *var, const char *value )
 	// lookup for registration
 	if( unlikely( CVAR_CHECK_SENTINEL( var ) || ( var->next == NULL && !FBitSet( var->flags, FCVAR_EXTENDED|FCVAR_ALLOCATED ))))
 	{
-		// need to registering cvar fisrt
-		Cvar_RegisterVariable( var );	// ok, register it
+		// a short cvar_t with next == NULL may still be registered: the last entry
+		// in the sorted list also has next == NULL, so resolve it by name first
+		if( Cvar_FindVar( var->name ) != var )
+		{
+			// need to registering cvar fisrt
+			Cvar_RegisterVariable( var );	// ok, register it
 
-		// lookup for registration again
-		if( var != Cvar_FindVar( var->name ))
-			return; // how this possible?
+			// lookup for registration again
+			if( var != Cvar_FindVar( var->name ))
+				return; // how this possible?
+		}
 	}
 
 	if( !Cvar_CanSet( var ))
@@ -926,49 +978,6 @@ static void Cvar_SetGL( const char *name, const char *value )
 	Cvar_FullSet( name, value, FCVAR_GLCONFIG );
 }
 
-static int ShouldSetCvar_splitstr_handler( char *prev, char *next, void *userdata )
-{
-	size_t len = next - prev;
-
-	if( !Q_strnicmp( prev, userdata, len ))
-		return 1;
-
-	return 0;
-}
-
-static qboolean Cvar_ShouldSetCvar( convar_t *v, qboolean isPrivileged )
-{
-	const char *prefixes[] = { "cl_", "gl_", "m_", "r_", "hud_", "joy_", "con_", "scr_" };
-
-	if( isPrivileged )
-		return true;
-
-	if( FBitSet( v->flags, FCVAR_PRIVILEGED ) || v->name[0] == '@' )
-		return false;
-
-	if( cl_filterstuffcmd.value <= 0.0f )
-		return true;
-
-	// check if game-specific filter exceptions should be applied
-	// TODO: for cmd exceptions, make generic function
-	if( cvar_active_filter_quirks )
-	{
-		if( Q_splitstr((char *)cvar_active_filter_quirks->cvars, ';', v->name, ShouldSetCvar_splitstr_handler ))
-			return true;
-	}
-
-	if( FBitSet( v->flags, FCVAR_FILTERABLE ))
-		return false;
-
-	for( int i = 0; i < ARRAYSIZE( prefixes ); i++ )
-	{
-		if( !Q_strnicmp( v->name, prefixes[i], Q_strlen( prefixes[i] )))
-			return false;
-	}
-
-	return true;
-}
-
 /*
 ============
 Cvar_Command
@@ -1017,6 +1026,25 @@ qboolean Cvar_CommandWithPrivilegeCheck( convar_t *v, qboolean isPrivileged )
 
 /*
 ============
+Cvar_WriteVariable
+
+Command buffer and tokenizer disagree on escapes, so a value that
+has quotes or line breaks can't be read back as a single argument
+============
+*/
+void Cvar_WriteVariable( file_t *f, const char *name, const char *value )
+{
+	if( Q_strpbrk( value, "\"\r\n" ))
+	{
+		Con_Printf( S_WARN "%s: not saving %s, value can't be quoted\n", __func__, name );
+		return;
+	}
+
+	FS_Printf( f, "%s \"%s\"\n", name, value );
+}
+
+/*
+============
 Cvar_WriteVariables
 
 Writes lines containing "variable value" for all variables
@@ -1028,7 +1056,7 @@ void Cvar_WriteVariables( file_t *f, int group )
 	for( convar_t *var = cvar_vars; var; var = var->next )
 	{
 		if( FBitSet( var->flags, group ))
-			FS_Printf( f, "%s \"%s\"\n", var->name, var->string );
+			Cvar_WriteVariable( f, var->name, var->string );
 	}
 }
 
@@ -1062,7 +1090,7 @@ weren't declared in C code.
 */
 static void Cvar_Set_f( void )
 {
-	char	combined[MAX_CMD_TOKENS];
+	char	combined[MAX_STRING];
 	int	l = 0;
 
 	int c = Cmd_Argc();
@@ -1075,11 +1103,17 @@ static void Cvar_Set_f( void )
 
 	for( int i = 2; i < c; i++ )
 	{
-		int len = Q_strlen( Cmd_Argv(i) + 1 );
-		if( l + len >= MAX_CMD_TOKENS - 2 )
+		const char *arg = Cmd_Argv( i );
+
+		if( COM_StringEmpty( arg ))
+			continue;
+
+		int len = Q_strlen( arg ) + 1;
+		if( l + len >= sizeof( combined ))
 			break;
-		Q_strncat( combined, Cmd_Argv( i ), sizeof( combined ));
-		if( i != c-1 ) Q_strncat( combined, " ", sizeof( combined ));
+
+		Q_strncat( combined, arg, sizeof( combined ));
+		if( i != c - 1 ) Q_strncat( combined, " ", sizeof( combined ));
 		l += len;
 	}
 
@@ -1341,5 +1375,51 @@ void Test_RunCvar( void )
 	TASSERT( test_unprivileged->value != 0.0f );
 	TASSERT( hud_filtered->value      == 0.0f );
 	TASSERT( filtered2->value         == 0.0f );
+
+	// set command is not privileged itself, but must respect the same
+	// restrictions as direct cvar commands in unprivileged mode
+	convar_t *test_at = Cvar_Get( "@test_at", "0", 0, "system cvar" );
+
+	Cvar_DirectSet( test_privileged,   "0" );
+	Cvar_DirectSet( test_unprivileged, "0" );
+	Cvar_DirectSet( hud_filtered,      "0" );
+	Cvar_DirectSet( filtered2,         "0" );
+	Cvar_DirectSet( test_at,           "0" );
+	Cvar_DirectSet( &cl_filterstuffcmd, "0" );
+	Cbuf_AddFilteredText( "set test_privileged 1; set test_unprivileged 1; set hud_filtered 1; set filtered2 1; set @test_at 1\n" );
+	Cbuf_Execute();
+	Cbuf_Execute();
+	Cbuf_Execute();
+	TASSERT( test_privileged->value   == 0.0f );
+	TASSERT( test_unprivileged->value != 0.0f );
+	TASSERT( hud_filtered->value      != 0.0f );
+	TASSERT( filtered2->value         != 0.0f );
+	TASSERT( test_at->value           == 0.0f );
+
+	Cvar_DirectSet( test_privileged,   "0" );
+	Cvar_DirectSet( test_unprivileged, "0" );
+	Cvar_DirectSet( hud_filtered,      "0" );
+	Cvar_DirectSet( filtered2,         "0" );
+	Cvar_DirectSet( test_at,           "0" );
+	Cvar_DirectSet( &cl_filterstuffcmd, "1" );
+	Cbuf_AddFilteredText( "set test_privileged 1; set test_unprivileged 1; set hud_filtered 1; set filtered2 1; set @test_at 1\n" );
+	Cbuf_Execute();
+	Cbuf_Execute();
+	Cbuf_Execute();
+	TASSERT( test_privileged->value   == 0.0f );
+	TASSERT( test_unprivileged->value != 0.0f );
+	TASSERT( hud_filtered->value      == 0.0f );
+	TASSERT( filtered2->value         == 0.0f );
+	TASSERT( test_at->value           == 0.0f );
+
+	// clean up the test system cvar
+	TASSERT_EQi( Cvar_UnlinkVar( "@test_at", 0 ), 1 );
+	TASSERT( Cvar_FindVar( "@test_at" ) == NULL );
+
+	TASSERT( Cvar_Get( "", "0", 0, "empty name" ) == NULL );
+	TASSERT( Cvar_Get( NULL, "0", 0, "no name" ) == NULL );
+	Cbuf_AddText( "set \"\" 1\n" );
+	Cbuf_Execute();
+	TASSERT( Cvar_FindVar( "" ) == NULL );
 }
 #endif

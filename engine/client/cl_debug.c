@@ -58,7 +58,9 @@ const char *CL_MsgInfo( int cmd )
 		case PROTO_QUAKE:
 			svc_string = svc_quake_strings[cmd];
 			break;
-		case PROTO_GOLDSRC:
+		case PROTO_GOLDSRC_STEAM:
+		case PROTO_GOLDSRC_WON46:
+		case PROTO_GOLDSRC_WON45:
 			svc_string = svc_goldsrc_strings[cmd];
 			break;
 		}
@@ -186,7 +188,7 @@ void CL_WriteMessageHistory( void )
 		thecmd++;
 	}
 
-	old = &cls_message_debug.oldcmd[thecmd];
+	old = &cls_message_debug.oldcmd[thecmd & MSG_MASK];
 	Con_Printf( S_RED "BAD: " S_DEFAULT "%i %04i %s\n", old->frame_number, old->starting_offset, CL_MsgInfo( old->command ));
 	CL_WriteErrorMessage( old->starting_offset, msg );
 	cls_message_debug.parsing = false;

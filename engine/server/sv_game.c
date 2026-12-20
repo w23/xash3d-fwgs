@@ -435,14 +435,8 @@ static int SV_Multicast( int dest, const vec3_t origin, const edict_t *ent, qboo
 		if( filter && cl == sv.current_client && FBitSet( sv.current_client->flags, FCL_PREDICT_MOVEMENT ))
 			continue;
 
-		if( SV_IsValidEdict( ent ) && ent->v.groupinfo && cl->edict->v.groupinfo )
-		{
-			if( svs.groupop == GROUP_OP_AND && !FBitSet( cl->edict->v.groupinfo, ent->v.groupinfo ))
-				continue;
-
-			if( svs.groupop == GROUP_OP_NAND && FBitSet( cl->edict->v.groupinfo, ent->v.groupinfo ))
-				continue;
-		}
+		if( SV_IsValidEdict( ent ) && !SV_CheckGroupTrace( ent, cl->edict ))
+			continue;
 
 		if( !SV_CheckClientVisiblity( cl, mask ))
 			continue;
@@ -662,8 +656,8 @@ void SV_RestartDecals( void )
 
 	numdecals = ref.dllFuncs.R_CreateDecalList( list );
 
-	// remove decals from map
-	ref.dllFuncs.R_ClearAllDecals();
+	// remove decals from map for clean demo recording state (keep permanent)
+	ref.dllFuncs.R_ClearAllDecals( false );
 
 	// write decals into reliable datagram
 	msg = SV_GetReliableDatagram();
@@ -672,6 +666,11 @@ void SV_RestartDecals( void )
 	for( int i = 0; i < numdecals; i++ )
 	{
 		decallist_t *entry = &list[i];
+
+		// skip permanent decals - they're map data sent via svc_bspdecal on map load
+		if( FBitSet( entry->flags, FDECAL_PERMANENT ))
+			continue;
+
 		int modelIndex = SV_PEntityOfEntIndex( entry->entityIndex, true )->v.modelindex;
 
 		// game override
@@ -974,8 +973,6 @@ clear edict for reuse
 */
 void SV_InitEdict( edict_t *pEdict )
 {
-	Assert( pEdict != NULL );
-
 	SV_FreePrivateData( pEdict );
 	memset( &pEdict->v, 0, sizeof( entvars_t ));
 	pEdict->v.pContainingEntity = pEdict;
@@ -995,7 +992,6 @@ unlink edict from world and free it
 */
 void SV_FreeEdict( edict_t *pEdict )
 {
-	Assert( pEdict != NULL );
 	if( pEdict->free ) return;
 
 	// unlink from world
@@ -1361,7 +1357,6 @@ static void GAME_EXPORT pfnChangeLevel( const char *level, const char *landmark 
 {
 	static uint	last_spawncount = 0;
 	char		landname[MAX_QPATH];
-	char		*text;
 
 	if( COM_StringEmptyOrNULL( level ) || sv.state != ss_active )
 		return; // ???
@@ -1378,10 +1373,15 @@ static void GAME_EXPORT pfnChangeLevel( const char *level, const char *landmark 
 	// emulate this bug for compatibility
 	if( !COM_StringEmptyOrNULL( landmark ))
 	{
-		text = (char *)landname;
-		while( *landmark && ((byte)*landmark) != ' ' )
-			*text++ = *landmark++;
-		*text = '\0';
+		size_t len = 0;
+
+		while( landmark[len] && landmark[len] != ' ' && len < sizeof( landname ) - 1 )
+		{
+			landname[len] = landmark[len];
+			len++;
+		}
+
+		landname[len] = '\0';
 	}
 #else
 	Q_strncpy( landname, landmark, sizeof( landname ));
@@ -1518,7 +1518,6 @@ static edict_t *GAME_EXPORT SV_FindEntityByString( edict_t *pStartEdict, const c
 			}
 			break;
 		default:
-			ASSERT( 0 );
 			break;
 		}
 	}
@@ -2928,7 +2927,11 @@ pfnPvAllocEntPrivateData
 */
 static void *GAME_EXPORT pfnPvAllocEntPrivateData( edict_t *pEdict, long cb )
 {
-	Assert( pEdict != NULL );
+	if( !pEdict )
+	{
+		Con_Printf( S_ERROR "%s: NULL entity\n", __func__ );
+		return NULL;
+	}
 
 	SV_FreePrivateData( pEdict );
 
@@ -3052,9 +3055,9 @@ static void SV_AllocStringPool( void )
 	{
 		str64.maxstringarray = Q_atoi( lenstr );
 		if( str64.maxstringarray < 1024 || str64.maxstringarray >= INT_MAX )
-			str64.maxstringarray = 65536 * Q_ceil( GI->max_edicts / 1024.0f );
+			str64.maxstringarray = 65536 * ceil( GI->max_edicts / 1024.0f );
 	}
-	else str64.maxstringarray = 65536 * Q_ceil( GI->max_edicts / 1024.0f );
+	else str64.maxstringarray = 65536 * ceil( GI->max_edicts / 1024.0f );
 	if( Sys_CheckParm( "-str64dup" ) )
 		str64.allowdup = true;
 
@@ -3280,11 +3283,11 @@ void SV_PrintStr64Stats_f( void )
 	Con_Printf( "====================\n" );
 	Con_Printf( "64 bit string pool statistics\n" );
 	Con_Printf( "====================\n" );
-	Con_Printf( "string array size: %lu\n", str64.maxstringarray );
-	Con_Printf( "total alloc %lu\n", str64.totalalloc );
-	Con_Printf( "maximum array usage: %lu\n", str64.maxalloc );
-	Con_Printf( "overflow counter: %lu\n", str64.numoverflows );
-	Con_Printf( "dup string counter: %lu\n", str64.numdups );
+	Con_Printf( "string array size: %zu\n", str64.maxstringarray );
+	Con_Printf( "total alloc %zu\n", str64.totalalloc );
+	Con_Printf( "maximum array usage: %zu\n", str64.maxalloc );
+	Con_Printf( "overflow counter: %zu\n", str64.numoverflows );
+	Con_Printf( "dup string counter: %zu\n", str64.numdups );
 #else // !XASH_64BIT
 	Con_Printf( "Not implemented\n" );
 #endif // !XASH_64BIT
@@ -3789,7 +3792,9 @@ static void GAME_EXPORT pfnSetClientMaxspeed( const edict_t *pEdict, float fNewM
 	// There isn't any reference to "maxspd" anywhere except some commented-out code in SDK
 	Info_SetValueForKeyf( cl->physinfo, "maxspd", MAX_INFO_STRING, "%.f", fNewMaxspeed );
 
-	cl->edict->v.maxspeed = fNewMaxspeed;
+	// cl->edict is NULL once the client has dropped, but game dlls (e.g. Marine Bot)
+	// may still call this for its edict, so write to the edict we've been given
+	((edict_t *)pEdict)->v.maxspeed = fNewMaxspeed;
 }
 
 /*
@@ -4123,14 +4128,8 @@ void GAME_EXPORT SV_PlaybackEventFull( int flags, const edict_t *pInvoker, word 
 		if( cl->state != cs_spawned || !cl->edict || FBitSet( cl->flags, FCL_FAKECLIENT ))
 			continue;
 
-		if( SV_IsValidEdict( pInvoker ) && pInvoker->v.groupinfo && cl->edict->v.groupinfo )
-		{
-			if( svs.groupop == GROUP_OP_AND && !FBitSet( cl->edict->v.groupinfo, pInvoker->v.groupinfo ))
-				continue;
-
-			if( svs.groupop == GROUP_OP_NAND && FBitSet( cl->edict->v.groupinfo, pInvoker->v.groupinfo ))
-				continue;
-		}
+		if( SV_IsValidEdict( pInvoker ) && !SV_CheckGroupTrace( pInvoker, cl->edict ))
+			continue;
 
 		if( SV_IsValidEdict( pInvoker ))
 		{
@@ -4771,8 +4770,8 @@ static enginefuncs_t gEngfuncs =
 	pfnRegUserMsg,
 	pfnAnimationAutomove,
 	pfnGetBonePosition,
-	(void*)pfnFunctionFromName,
-	(void*)pfnNameForFunction,
+	pfnFunctionFromName,
+	pfnNameForFunction,
 	pfnClientPrintf,
 	pfnServerPrint,
 	Cmd_Args,
@@ -4875,6 +4874,7 @@ static qboolean SV_ParseEdict( char **pfile, edict_t *ent )
 {
 	KeyValueData	pkvd[256]; // per one entity
 	qboolean		adjust_origin = false, customentity;
+	qboolean		toomany = false;
 	int		numpairs = 0;
 	const char	*classname = NULL;
 
@@ -4943,20 +4943,26 @@ static qboolean SV_ParseEdict( char **pfile, edict_t *ent )
 		for( len = Q_strlen( keyname ); len > 0 && keyname[len - 1] == ' '; len-- )
 			keyname[len - 1] = '\0';
 
+		// the rest of the entity still has to be read up to the closing brace
+		if( numpairs >= ARRAYSIZE( pkvd ))
+		{
+			if( !toomany )
+			{
+				if( classname )
+					Con_Printf( S_ERROR "%s: too many keyvalue pairs for %s!\n", __func__, classname );
+				else Con_Printf( S_ERROR "%s: too many keyvalue pairs!\n", __func__ );
+			}
+
+			toomany = true;
+			continue;
+		}
+
 		// create keyvalue strings
 		pkvd[numpairs].szClassName = (char*)""; // unknown at this moment
 		pkvd[numpairs].szKeyName = copystring( keyname );
 		pkvd[numpairs].szValue = copystring( value );
 		pkvd[numpairs].fHandled = false;
 		numpairs++;
-
-		if( numpairs > ARRAYSIZE( pkvd ))
-		{
-			if( classname )
-				Con_Printf( S_ERROR "%s: too many keyvalue pairs for %s!\n", __func__, classname );
-			else Con_Printf( S_ERROR "%s: too many keyvalue pairs!\n", __func__ );
-			break;
-		}
 	}
 
 	if( classname == NULL )
@@ -5071,8 +5077,6 @@ static void SV_LoadFromFile( const char *mapname, char *entities )
 	qboolean	create_world = true;
 	edict_t	*ent;
 
-	Assert( entities != NULL );
-
 	// user dll can override spawn entities function (Xash3D extension)
 	if( !svgame.physFuncs.SV_LoadEntities || !svgame.physFuncs.SV_LoadEntities( mapname, entities ))
 	{
@@ -5093,6 +5097,13 @@ static void SV_LoadFromFile( const char *mapname, char *entities )
 
 			if( !SV_ParseEdict( &entities, ent ))
 				continue;
+
+			if( deathmatch.value && FBitSet( host.bugcomp, BUGCOMP_SPAWNFLAG_NOT_DEATHMATCH ) && FBitSet( ent->v.spawnflags, SF_NOT_DEATHMATCH ))
+			{
+				SV_FreeEdict( ent );
+				inhibited++;
+				continue;
+			}
 
 			if( svgame.dllFuncs.pfnSpawn( ent ) == -1 )
 			{

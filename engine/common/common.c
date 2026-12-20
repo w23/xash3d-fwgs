@@ -42,17 +42,6 @@ static const char *const file_exts[] =
 	"apk", "ipa",
 };
 
-#ifdef _DEBUG
-void DBG_AssertFunction( qboolean fExpr, const char* szExpr, const char* szFile, int szLine, const char* szMessage )
-{
-	if( fExpr ) return;
-
-	if( szMessage != NULL )
-		Con_DPrintf( S_ERROR "ASSERT FAILED:\n %s \n(%s@%d)\n%s\n", szExpr, szFile, szLine, szMessage );
-	else Con_DPrintf( S_ERROR "ASSERT FAILED:\n %s \n(%s@%d)\n", szExpr, szFile, szLine );
-}
-#endif	// DEBUG
-
 static int idum = 0;
 
 #define MAX_RANDOM_RANGE	0x7FFFFFFFUL
@@ -368,7 +357,6 @@ static byte *LZSS_CompressNoAlloc( lzss_state_t *state, byte *pInput, int input_
 	if( input_length != 0 )
 	{
 		// unexpected failure
-		Assert( 0 );
 		state->hash_table = NULL;
 		state->hash_node = NULL;
 		return NULL;
@@ -444,7 +432,7 @@ uint LZSS_Decompress( const byte *pInput, byte *pOutput, size_t input_len, size_
 
 		if( cmdByte & 0x01 )
 		{
-			if( pInput > pInputEnd )
+			if( pInput >= pInputEnd )
 				return 0;
 
 			int position = *pInput++ << LZSS_LOOKSHIFT;
@@ -475,10 +463,8 @@ uint LZSS_Decompress( const byte *pInput, byte *pOutput, size_t input_len, size_
 	}
 
 	if( totalBytes != actualSize )
-	{
-		Assert( 0 );
 		return 0;
-	}
+
 	return totalBytes;
 }
 
@@ -538,6 +524,20 @@ COM_FileSize
 int GAME_EXPORT COM_FileSize( const char *filename )
 {
 	return FS_FileSize( filename, false );
+}
+
+/*
+=============
+COM_DownloadCachePath
+
+files received from the server go into a separate directory, which the game directory
+intentionally overrides, so a server can't replace the game's own files
+=============
+*/
+const char *COM_DownloadCachePath( char *buf, size_t size, const char *path, qboolean incomplete )
+{
+	Q_snprintf( buf, size, "../%s" DEFAULT_DOWNLOADED_DIRECTORY_SUFFIX "/%s%s", GI->gamefolder, path, incomplete ? ".incomplete" : "" );
+	return buf;
 }
 
 /*

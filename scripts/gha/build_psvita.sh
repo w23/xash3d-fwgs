@@ -39,7 +39,8 @@ popd || die
 echo "Building SDL..."
 
 pushd SDL || die
-cmake -S. -Bbuild -DCMAKE_TOOLCHAIN_FILE=${VITASDK}/share/vita.toolchain.cmake -DCMAKE_BUILD_TYPE=Release -DVIDEO_VITA_VGL=ON -DSDL_RENDER=OFF  || die_configure
+# SDL fork requests CMake 3.0, which CMake 4.x refuses without this
+cmake -S. -Bbuild -DCMAKE_TOOLCHAIN_FILE=${VITASDK}/share/vita.toolchain.cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DVIDEO_VITA_VGL=ON -DSDL_RENDER=OFF || die_configure
 cmake --build build -- -j$JOBS || die
 cmake --install build || die
 popd || die
@@ -68,17 +69,7 @@ pushd pkgtemp/data/xash3d/valve || die
 
 touch config.cfg
 echo 'unbindall'                                     >> config.cfg
-echo 'bind A_BUTTON "+use"'                          >> config.cfg
-echo 'bind B_BUTTON "+jump"'                         >> config.cfg
-echo 'bind X_BUTTON "+reload"'                       >> config.cfg
-echo 'bind Y_BUTTON "+duck"'                         >> config.cfg
-echo 'bind L1_BUTTON "+attack2"'                     >> config.cfg
-echo 'bind R1_BUTTON "+attack"'                      >> config.cfg
-echo 'bind START "escape"'                           >> config.cfg
-echo 'bind DPAD_UP "lastinv"'                        >> config.cfg
-echo 'bind DPAD_DOWN "impulse 100"'                  >> config.cfg
-echo 'bind DPAD_LEFT "invprev"'                      >> config.cfg
-echo 'bind DPAD_RIGHT "invnext"'                     >> config.cfg
+echo 'joy_loadpreset "psvita"'                       >> config.cfg
 echo 'gl_vsync "1"'                                  >> config.cfg
 echo 'sv_autosave "0"'                               >> config.cfg
 echo 'touch_config_file "touch_profiles/psvita.cfg"' >> config.cfg

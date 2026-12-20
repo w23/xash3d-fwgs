@@ -262,7 +262,7 @@ void GAME_EXPORT CL_SetUpPlayerPrediction( int dopred, int bIncludeLocalClient )
 		player->active = true;
 		player->movetype = state->movetype;
 		player->solid = state->solid;
-		player->usehull = state->usehull;
+		player->usehull = bound( 0, state->usehull, MAX_MAP_HULLS - 1 );
 
 		if( FBitSet( state->effects, EF_NODRAW ) && !bIncludeLocalClient && ( cl.playernum == i ))
 			continue;
@@ -288,8 +288,6 @@ void GAME_EXPORT CL_SetUpPlayerPrediction( int dopred, int bIncludeLocalClient )
 
 void CL_ClipPMoveToEntity( physent_t *pe, const vec3_t start, vec3_t mins, vec3_t maxs, const vec3_t end, pmtrace_t *tr )
 {
-	Assert( tr != NULL );
-
 	if( clgame.dllFuncs.pfnClipMoveToEntity != NULL )
 	{
 		// do custom sweep test
@@ -323,7 +321,7 @@ static void CL_CopyEntityToPhysEnt( physent_t *pe, entity_state_t *state, qboole
 	}
 	else
 	{
-		Q_strncpy( pe->name, "entity %i", state->number );
+		Q_snprintf( pe->name, sizeof( pe->name ), "entity %i", state->number );
 	}
 
 	pe->model = pe->studiomodel = NULL;
@@ -333,12 +331,12 @@ static void CL_CopyEntityToPhysEnt( physent_t *pe, entity_state_t *state, qboole
 
 	if( state->solid == SOLID_BBOX )
 	{
-		if( FBitSet( mod->flags, STUDIO_TRACE_HITBOX ))
+		if( mod != NULL && FBitSet( mod->flags, STUDIO_TRACE_HITBOX ))
 			pe->studiomodel = mod;
 	}
 	else
 	{
-		if( pe->solid != SOLID_BSP && ( mod != NULL ) && ( mod->type == mod_studio ))
+		if( state->solid != SOLID_BSP && ( mod != NULL ) && ( mod->type == mod_studio ))
 			pe->studiomodel = mod;
 		else pe->model = mod;
 	}
@@ -806,7 +804,7 @@ static void CL_SetupPMove( playermove_t *pmove, const local_state_t *from, const
 	VectorClear( pmove->movedir );
 	pmove->flDuckTime = (float)cd->flDuckTime;
 	pmove->bInDuck = cd->bInDuck;
-	pmove->usehull = ps->usehull;
+	pmove->usehull = bound( 0, ps->usehull, MAX_MAP_HULLS - 1 );
 	pmove->flTimeStepSound = cd->flTimeStepSound;
 	pmove->iStepLeft = ps->iStepLeft;
 	pmove->flFallVelocity = ps->flFallVelocity;

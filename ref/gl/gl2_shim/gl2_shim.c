@@ -50,6 +50,8 @@ enum gl2wrap_attrib_e
 	GL2_ATTR_MAX
 };
 
+#define GL2_MAX_TEXCOORDS ( GL2_ATTR_MAX - GL2_ATTR_TEXCOORD0 )
+
 // continuation of previous enum
 enum gl2wrap_flag_e
 {
@@ -629,6 +631,7 @@ int GL2_ShimInit( void )
 
 	memset( &gl2wrap, 0, sizeof( gl2wrap ));
 	GL2_ShimInstall();
+	glConfig.max_texture_coords = Q_min( glConfig.max_texture_coords, GL2_MAX_TEXCOORDS );
 	GL2_InitTriQuads();
 
 	gl2wrap.color[0] = 1.f;
@@ -723,7 +726,10 @@ void GL2_ShimShutdown( void )
 	{
 		if( gl2wrap.progs[i].flags )
 		{
-			pglDeleteProgram( gl2wrap.progs[i].glprog );
+			if( pglDeleteProgram )
+				pglDeleteProgram( gl2wrap.progs[i].glprog );
+			else
+				pglDeleteObjectARB( gl2wrap.progs[i].glprog );
 			if( gl2wrap.progs[i].vao_begin )
 			{
 				pglDeleteVertexArrays( gl2wrap_config.cycle_buffers, gl2wrap.progs[i].vao_begin );
@@ -1359,6 +1365,26 @@ static void APIENTRY GL2_LoadMatrixf( const GLfloat *m )
 	gl2wrap_matrix.update = 0xFFFFFFFFFFFFFFFF;
 }
 
+static void (APIENTRY *rpglGetFloatv)( GLenum pname, GLfloat *params );
+static void APIENTRY GL2_GetFloatv( GLenum pname, GLfloat *params )
+{
+	switch( pname )
+	{
+	case GL_MODELVIEW_MATRIX:
+		memcpy( params, gl2wrap_matrix.mv, 16 * sizeof( float ));
+		break;
+	case GL_PROJECTION_MATRIX:
+		memcpy( params, gl2wrap_matrix.pr, 16 * sizeof( float ));
+		break;
+	case GL_FOG_COLOR:
+		Vector4Copy( gl2wrap.fog, params );
+		break;
+	default:
+		rpglGetFloatv( pname, params );
+		break;
+	}
+}
+
 #if XASH_GLES
 static void ( APIENTRY *_pglDepthRangef)( GLfloat zFar, GLfloat zNear );
 static void APIENTRY GL2_DepthRange( GLdouble zFar, GLdouble zNear )
@@ -1431,7 +1457,6 @@ static unsigned int GL2_GetArrIdx( GLenum array )
 	case GL_COLOR_ARRAY:
 		return GL2_ATTR_COLOR;
 	case GL_TEXTURE_COORD_ARRAY:
-		Assert( gl2wrap_state.tmu < 2 );
 		return GL2_ATTR_TEXCOORD0 + gl2wrap_state.tmu;
 	}
 	return 0;
@@ -1467,7 +1492,7 @@ static void GL2_UploadBufferData( gl2wrap_prog_t *prog, int size, GLuint start, 
 	}
 	rpglBindBufferARB( GL_ARRAY_BUFFER_ARB, gl2wrap_arrays.ptr[attr].vbo_fb[gl2wrap_arrays.ptr[attr].vbo_cycle] );
 	gl2wrap_arrays.ptr[attr].vbo_cycle = ( gl2wrap_arrays.ptr[attr].vbo_cycle + 1 ) % gl2wrap_config.cycle_buffers;
-	pglBufferDataARB( GL_ARRAY_BUFFER_ARB, end * stride, gl2wrap_arrays.ptr[attr].userptr, GL_STREAM_DRAW_ARB );
+	pglBufferDataARB( GL_ARRAY_BUFFER_ARB, ( end + 1 ) * stride, gl2wrap_arrays.ptr[attr].userptr, GL_STREAM_DRAW_ARB );
 	pglVertexAttribPointerARB( prog->attridx[attr], gl2wrap_arrays.ptr[attr].size, gl2wrap_arrays.ptr[attr].type, attr == GL2_ATTR_COLOR, gl2wrap_arrays.ptr[attr].stride, 0 );
 }
 /*
@@ -1489,7 +1514,7 @@ static void GL2_UpdatePersistentArrayBuffer( gl2wrap_prog_t *prog, int size, int
 		gl2wrap_arrays.stream_pointer = pglMapBufferRange( GL_ARRAY_BUFFER_ARB, 0, GL2_MAX_VERTS * 64, flags );
 		//i = -1;
 		//continue;
-		size = end * stride, offset = 0;
+		size = ( end + 1 ) * stride, offset = 0;
 	}
 
 	memcpy(((char *)gl2wrap_arrays.stream_pointer ) + gl2wrap_arrays.stream_counter, ((char *)gl2wrap_arrays.ptr[attr].userptr ) + offset, size );
@@ -1514,7 +1539,7 @@ static void GL2_UpdateIncrementalArrayBuffer( gl2wrap_prog_t *prog, int size, in
 
 	if( gl2wrap_arrays.stream_counter + size > GL2_MAX_VERTS * 64 )
 	{
-		size = end * stride;
+		size = ( end + 1 ) * stride;
 		offset = 0;
 		gl2wrap_arrays.stream_counter = 0;
 		inv = true;
@@ -1639,13 +1664,13 @@ static void GL2_SetupArrays( GLuint start, GLuint end )
 					gEngfuncs.Con_Printf( S_ERROR "NON-vbo array for DrawElements call, SKIPPING!\n" );
 					continue;
 				}
-				int size = ( end - start ) * stride;
+				int size = ( end - start + 1 ) * stride;
 				int offset = start * stride;
 
 				// Logical buffer start can lie before real buffer start
 				// but attrib pointer cannot have negative buffer offset
 				if( gl2wrap_arrays.stream_counter < offset )
-					size = end * stride, offset = 0;
+					size = ( end + 1 ) * stride, offset = 0;
 
 				if(( !gl2wrap_config.buf_storage && !gl2wrap_config.incremental ) || size > GL2_MAX_VERTS * 32 )
 				{
@@ -1697,7 +1722,11 @@ static void APIENTRY GL2_DrawRangeElements( GLenum mode, GLuint start, GLuint en
 
 static void APIENTRY GL2_DrawArrays( GLenum mode, GLint first, GLsizei count )
 {
-	GL2_SetupArrays( 0, count );
+	if( count <= 0 )
+		return;
+
+	// vertices referenced are [first, first + count - 1], and first may be nonzero
+	GL2_SetupArrays( 0, first + count - 1 );
 	rpglDrawArrays( mode, first, count );
 }
 
@@ -1717,7 +1746,15 @@ static void APIENTRY GL2_ActiveTextureARB( GLenum tex )
 
 static void APIENTRY GL2_ClientActiveTextureARB( GLenum tex )
 {
-	gl2wrap_state.tmu = tex - GL_TEXTURE0_ARB;
+	GLuint tmu = tex - GL_TEXTURE0_ARB;
+
+	if( tmu >= GL2_MAX_TEXCOORDS )
+	{
+		gEngfuncs.Con_Printf( S_ERROR "%s: no texture coordinate array for unit %u\n", __func__, tmu );
+		return;
+	}
+
+	gl2wrap_state.tmu = tmu;
 
 	//pglActiveTextureARB( tex );
 }
@@ -1809,6 +1846,7 @@ void GL2_ShimInstall( void )
 	GL2_OVERRIDE_PTR( LoadIdentity )
 	GL2_OVERRIDE_PTR( Ortho )
 	GL2_OVERRIDE_PTR( LoadMatrixf )
+	GL2_OVERRIDE_PTR_B( GetFloatv )
 	GL2_OVERRIDE_PTR( Scalef )
 	GL2_OVERRIDE_PTR( Translatef )
 	GL2_OVERRIDE_PTR( TexEnvi )

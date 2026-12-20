@@ -105,6 +105,7 @@ typedef struct
 
 // studio-related cvars
 CVAR_DEFINE_AUTO( r_studio_sort_textures, "0", FCVAR_GLCONFIG, "change draw order for additive meshes" );
+CVAR_DEFINE_AUTO( r_studio_builtin_renderer, "0", 0, "use built-in studio model renderer instead of the one provided by client library (debugging)" );
 static cvar_t *cl_righthand = NULL;
 
 static r_studio_interface_t *pStudioDraw;
@@ -365,7 +366,7 @@ pfnGetPlayerState
 */
 static entity_state_t *R_StudioGetPlayerState( int index )
 {
-	if( !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
+	if( !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) && RI.currententity )
 		return &RI.currententity->curstate;
 
 	return gEngfuncs.pfnGetPlayerState( index );
@@ -1021,8 +1022,6 @@ static void R_StudioBuildNormalTable( void )
 	mstudiomesh_t *pmesh;
 	int           i, j;
 
-	Assert( m_pSubModel != NULL );
-
 	// reset chrome cache
 	for( i = 0; i < m_pStudioHeader->numbones; i++ )
 		g_studio.chromeage[i] = 0;
@@ -1044,6 +1043,9 @@ static void R_StudioBuildNormalTable( void )
 
 			for( ; i > 0; i--, ptricmds += 4 )
 			{
+				if( ptricmds[0] < 0 || ptricmds[0] >= m_pSubModel->numverts )
+					continue;
+
 				if( g_studio.normaltable[ptricmds[0]] < 0 )
 					g_studio.normaltable[ptricmds[0]] = ptricmds[1];
 			}
@@ -1074,8 +1076,6 @@ static void R_StudioGenerateNormals( void )
 	vec3_t        e0, e1, norm;
 	mstudiomesh_t *pmesh;
 	int           i, j;
-
-	Assert( m_pSubModel != NULL );
 
 	for( i = 0; i < m_pSubModel->numverts; i++ )
 		VectorClear( g_studio.norms[i] );
@@ -1216,7 +1216,7 @@ static void R_StudioCalcAttachments( void )
 	// calculate attachment points
 	mstudioattachment_t *pAtt = (mstudioattachment_t *)((byte *)m_pStudioHeader + m_pStudioHeader->attachmentindex );
 
-	for( int i = 0; i < Q_min( MAXSTUDIOATTACHMENTS, m_pStudioHeader->numattachments ); i++ )
+	for( int i = 0; i < Q_min( (int)ARRAYSIZE( RI.currententity->attachment ), m_pStudioHeader->numattachments ); i++ )
 	{
 		Matrix3x4_VectorTransform( g_studio.lighttransform[pAtt[i].bone], pAtt[i].org, RI.currententity->attachment[i] );
 		VectorSubtract( RI.currententity->attachment[i], RI.currententity->origin, localOrg );
@@ -1235,13 +1235,15 @@ pfnStudioSetupModel
 */
 static void R_StudioSetupModel( int bodypart, void **ppbodypart, void **ppsubmodel )
 {
-	if( bodypart > m_pStudioHeader->numbodyparts )
+	if( bodypart < 0 || bodypart >= m_pStudioHeader->numbodyparts )
 		bodypart = 0;
 
 	m_pBodyPart = (mstudiobodyparts_t *)((byte *)m_pStudioHeader + m_pStudioHeader->bodypartindex ) + bodypart;
 
-	int index = RI.currententity->curstate.body / m_pBodyPart->base;
-	index = index % m_pBodyPart->nummodels;
+	int index = 0;
+
+	if( m_pBodyPart->base > 0 && m_pBodyPart->nummodels > 0 )
+		index = RI.currententity->curstate.body / m_pBodyPart->base % m_pBodyPart->nummodels;
 
 	m_pSubModel = (mstudiomodel_t *)((byte *)m_pStudioHeader + m_pBodyPart->modelindex ) + index;
 
@@ -1564,14 +1566,27 @@ static void R_StudioSetupSkin( studiohdr_t *ptexturehdr, int index )
 	if( ptexturehdr == NULL )
 		return;
 
+	numtextures = ptexturehdr->numtextures;
+
 	// NOTE: user may ignore to call StudioRemapColors and remap_info will be unavailable
 	if( m_fDoRemap )
-		ptexture = gEngfuncs.CL_GetRemapInfoForEntity( RI.currententity )->ptexture;
+	{
+		const remap_info_t *info = gEngfuncs.CL_GetRemapInfoForEntity( RI.currententity );
+
+		if( info->ptexture )
+		{
+			ptexture = info->ptexture;
+			numtextures = info->numtextures;
+		}
+	}
+
 	if( !ptexture )
 		ptexture = (mstudiotexture_t *)((byte *)ptexturehdr + ptexturehdr->textureindex );        // fallback
 
 	if( r_lightmap->value && !r_fullbright->value )
 		GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
+	else if( index < 0 || index >= numtextures )
+		GL_Bind( XASH_TEXTURE0, tr.defaultTexture );
 	else
 		GL_Bind( XASH_TEXTURE0, ptexture[index].index );
 }
@@ -2819,6 +2834,13 @@ static void R_StudioDrawModelInternal( cl_entity_t *e, int flags )
 	{
 		if( e->player )
 			R_StudioDrawPlayer( flags, &e->curstate );
+		else
+			R_StudioDrawModel( flags );
+	}
+	else if( unlikely( r_studio_builtin_renderer.value ))
+	{
+		if( e->player )
+			R_StudioDrawPlayer( flags, R_StudioGetPlayerState( e->index - 1 ));
 		else
 			R_StudioDrawModel( flags );
 	}

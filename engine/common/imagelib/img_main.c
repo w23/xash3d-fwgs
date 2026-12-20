@@ -228,6 +228,14 @@ static qboolean FS_AddSideToPack( int adjust_flags )
 {
 	qboolean	resampled = false;
 
+	// sides are packed as 32-bit images of the same size
+	if( image.type != PF_RGBA_32 && image.type != PF_BGRA_32 )
+	{
+		Mem_Free( image.rgba );
+		image.rgba = NULL;
+		return false;
+	}
+
 	// first side set average size for all cubemap sides!
 	if( !image.cubemap )
 	{
@@ -237,7 +245,9 @@ static qboolean FS_AddSideToPack( int adjust_flags )
 	}
 
 	// keep constant size, render.dll expecting it
-	image.size = image.source_width * image.source_height * 4;
+	// NOTE: This is super incorrect for compressed images.
+	// No idea why it was needed
+	// image.size = image.source_width * image.source_height * 4;
 
 	// mixing dds format with any existing ?
 	if( image.type != image.source_type )
@@ -246,12 +256,20 @@ static qboolean FS_AddSideToPack( int adjust_flags )
 	// flip image if needed
 	byte *flipped = Image_FlipInternal( image.rgba, &image.width, &image.height, image.source_type, adjust_flags );
 	if( !flipped ) return false; // try to reasmple dxt?
-	if( flipped != image.rgba ) image.rgba = Image_Copy( image.size );
+	if( flipped != image.rgba )
+	{
+		Mem_Free( image.rgba );
+		image.rgba = Image_Copy( image.width * image.height * 4 );
+	}
 
 	// resampling image if needed
 	byte *out = Image_ResampleInternal((uint *)image.rgba, image.width, image.height, image.source_width, image.source_height, image.source_type, &resampled );
 	if( !out ) return false; // try to reasmple dxt?
-	if( resampled ) image.rgba = Image_Copy( image.size );
+	if( resampled )
+	{
+		Mem_Free( image.rgba );
+		image.rgba = Image_Copy( image.size );
+	}
 
 	image.cubemap = Mem_Realloc( host.imagepool, image.cubemap, image.ptr + image.size );
 	memcpy( image.cubemap + image.ptr, image.rgba, image.size ); // add new side
@@ -296,6 +314,9 @@ static qboolean Image_ProbeLoadBuffer( const loadpixformat_t *fmt, const char *n
 	{
 		for( fmt = image.loadformats; fmt->ext; fmt++ )
 		{
+			if( fmt->explicit_only )
+				continue;
+
 			if( Image_ProbeLoadBuffer_( fmt, name, buf, size, override_hint ))
 				 return true;
 		}
@@ -345,6 +366,9 @@ static qboolean Image_ProbeLoad2( const char *name, const char *suffix, int over
 		fs_offset_t filesize;
 		int i;
 
+		if( fmt->explicit_only )
+			continue;
+
 		for( i = 0; i < t->numfilenames; i++ )
 		{
 			const char *ext = COM_FileExtension( t->filenames[i] );
@@ -386,6 +410,9 @@ static qboolean Image_ProbeLoad( const loadpixformat_t *fmt, const char *name, c
 		// bruteforce all formats to allow implicit extension
 		for( fmt = image.loadformats; fmt->ext; fmt++ )
 		{
+			if( fmt->explicit_only )
+				continue;
+
 			if( Image_ProbeLoad_( fmt, name, suffix, override_hint ))
 				return true;
 		}
@@ -692,7 +719,10 @@ void Test_RunImagelib( void )
 		// test saving
 		qboolean ret = FS_SaveImage( name, &rgb );
 		Con_Printf( "Checking if we can save images in '%s' format...\n", extensions[i] );
-		ASSERT(ret == true);
+		TASSERT( ret == true )
+
+		if( !ret )
+			continue;
 
 		// test reading
 		Con_Printf( "Checking if we can read images in '%s' format...\n", extensions[i] );

@@ -14,6 +14,7 @@ GNU General Public License for more details.
 */
 #include <SDL.h>
 #include <SDL_config.h>
+#include <SDL_vulkan.h>
 #include "common.h"
 #include "client.h"
 #include "vid_common.h"
@@ -25,6 +26,14 @@ GNU General Public License for more details.
 #if XASH_PSVITA
 #include <vrtld.h>
 #endif // XASH_PSVITA
+
+// SDL got explicit always-on-top windows in 2.0.16; before that SetWindowFullscreen
+// raised a focused fullscreen window by itself, which is the behaviour being restored
+#if SDL_VERSION_ATLEAST( 2, 0, 16 )
+#define VID_SetWindowAlwaysOnTop( w, on ) SDL_SetWindowAlwaysOnTop( ( w ), ( on ))
+#else
+#define VID_SetWindowAlwaysOnTop( w, on )
+#endif
 
 static vidmode_t *vidmodes = NULL;
 static int num_vidmodes = 0;
@@ -355,6 +364,9 @@ GL_UpdateSwapInterval
 */
 void GL_UpdateSwapInterval( void )
 {
+	if (glw_state.context_type != REF_GL)
+		return;
+
 	if( FBitSet( gl_vsync.flags, FCVAR_CHANGED ))
 	{
 		ClearBits( gl_vsync.flags, FCVAR_CHANGED );
@@ -399,6 +411,9 @@ void VID_SaveWindowSize( int width, int height )
 	int render_w = width, render_h = height;
 
 	VID_GetWindowSizeInPixels( host.hWnd, sw.renderer, &render_w, &render_h );
+#if XASH_SAILFISH
+	Sailfish_KeepWindowSize( &width, &height, &render_w, &render_h );
+#endif
 	VID_SetDisplayTransform( &render_w, &render_h );
 	R_SaveVideoMode( width, height, render_w, render_h, maximized );
 }
@@ -533,6 +548,13 @@ static rserr_t VID_SetScreenResolution( int width, int height, window_mode_t win
 	const int display_index = VID_GetDisplayIndex( __func__, host.hWnd );
 	int out_width, out_height;
 
+	// needed: leaving and re-entering fullscreen passes the window through a
+	// normal windowed state for a moment, and a decorated frame makes the title
+	// bar flash around the game when it is restored from minimize, so the frame
+	// is kept off in both fullscreen modes
+	if( window_mode != WINDOW_MODE_WINDOWED )
+		SDL_SetWindowBordered( host.hWnd, SDL_FALSE );
+
 	switch( window_mode )
 	{
 	case WINDOW_MODE_BORDERLESS:
@@ -545,6 +567,9 @@ static rserr_t VID_SetScreenResolution( int width, int height, window_mode_t win
 			// no video mode change to begin with
 			return rserr_invalid_fullscreen;
 		}
+
+		// borderless never was always-on-top
+		VID_SetWindowAlwaysOnTop( host.hWnd, SDL_FALSE );
 		break;
 	}
 	case WINDOW_MODE_FULLSCREEN:
@@ -571,6 +596,13 @@ static rserr_t VID_SetScreenResolution( int width, int height, window_mode_t win
 			return appropriate_err;
 		}
 
+		// SDL 2.0.20's WIN_SetWindowFullscreen itself raised a focused exclusive
+		// fullscreen window to HWND_TOPMOST; SDL 2.32 does that only for
+		// SDL_WINDOW_ALWAYS_ON_TOP, so a window restored from minimize may stay
+		// composited underneath another top-level window. Native dialogs are
+		// owned windows and always stay above their owner regardless
+		VID_SetWindowAlwaysOnTop( host.hWnd, SDL_TRUE );
+
 		// SDL_SetWindowDisplayMode is broken in SDL2, it changes the display mode but doesn't change window size
 		SDL_SetWindowSize( host.hWnd, got.w, got.h );
 
@@ -585,6 +617,7 @@ static rserr_t VID_SetScreenResolution( int width, int height, window_mode_t win
 			return rserr_unknown;
 		}
 
+		VID_SetWindowAlwaysOnTop( host.hWnd, SDL_FALSE );
 		SDL_SetWindowResizable( host.hWnd, SDL_TRUE );
 		SDL_SetWindowBordered( host.hWnd, SDL_TRUE );
 
@@ -648,6 +681,10 @@ void VID_RestoreScreenResolution( window_mode_t window_mode )
 		// and window mode are the same
 		SDL_MinimizeWindow( host.hWnd );
 		SDL_SetWindowFullscreen( host.hWnd, 0 );
+
+		// always-on-top belongs to the fullscreen window; a window that is about
+		// to sit in the desktop must not cover dialogs or other applications
+		VID_SetWindowAlwaysOnTop( host.hWnd, SDL_FALSE );
 		break;
 	}
 #endif // !XASH_MOBILE_PLATFORM
@@ -669,8 +706,15 @@ static rserr_t VID_CreateWindow( const int input_width, const int input_height, 
 	SetBits( flags, SDL_WINDOW_ALLOW_HIGHDPI );
 #endif // !XASH_WIN32
 
-	if( !glw_state.software )
-		SetBits( flags, SDL_WINDOW_OPENGL );
+	switch (glw_state.context_type)
+	{
+		case REF_GL:
+			SetBits( flags, SDL_WINDOW_OPENGL );
+			break;
+		case REF_VULKAN:
+			SetBits( flags, SDL_WINDOW_VULKAN );
+			break;
+	}
 
 	if( vid_maximized.value )
 		SetBits( flags, SDL_WINDOW_MAXIMIZED );
@@ -698,7 +742,7 @@ static rserr_t VID_CreateWindow( const int input_width, const int input_height, 
 	SDL_ShowWindow( host.hWnd );
 	SDL_RaiseWindow( host.hWnd );
 
-	if( glw_state.software )
+	if( glw_state.context_type == REF_SOFTWARE )
 	{
 		char cmd[64];
 
@@ -720,7 +764,7 @@ static rserr_t VID_CreateWindow( const int input_width, const int input_height, 
 			Con_Printf( "SDL_Renderer %s initialized\n", info.name );
 		}
 	}
-	else
+	else if( glw_state.context_type == REF_GL )
 	{
 		glw_state.context = SDL_GL_CreateContext( host.hWnd );
 
@@ -888,6 +932,35 @@ int GL_GetAttribute( int attr, int *val )
 #define EGL_LIB NULL
 #endif
 
+int XVK_GetInstanceExtensions( unsigned int count, const char **pNames )
+{
+	if (!SDL_Vulkan_GetInstanceExtensions(host.hWnd, &count, pNames))
+	{
+		Con_Reportf( S_ERROR  "Couldn't get Vulkan extensions: %s\n", SDL_GetError());
+		return -1;
+	}
+
+	return (int)count;
+}
+
+void *XVK_GetVkGetInstanceProcAddr( void )
+{
+	return SDL_Vulkan_GetVkGetInstanceProcAddr();
+}
+
+VkSurfaceKHR XVK_CreateSurface( VkInstance instance )
+{
+	VkSurfaceKHR surface;
+
+	if (!SDL_Vulkan_CreateSurface(host.hWnd, instance, &surface))
+	{
+		Con_Reportf( S_ERROR  "Couldn't create Vulkan surface: %s\n", SDL_GetError());
+		return 0;
+	}
+
+	return surface;
+}
+
 /*
 ==================
 R_Init_Video
@@ -912,11 +985,11 @@ qboolean R_Init_Video( ref_graphic_apis_t type )
 		SDL_SetHint( SDL_HINT_VIDEO_X11_FORCE_EGL, "1" );
 	}
 
-	SDL_SetHint( SDL_HINT_QTWAYLAND_WINDOW_FLAGS, "OverridesSystemGestures" );
 	SDL_SetHint( SDL_HINT_QTWAYLAND_CONTENT_ORIENTATION, "landscape" );
 	SDL_SetHint( SDL_HINT_VIDEO_X11_XRANDR, "1" );
 	SDL_SetHint( SDL_HINT_VIDEO_X11_XVIDMODE, "1" );
 
+	glw_state.context_type = type;
 	switch( type )
 	{
 	case REF_SOFTWARE:
@@ -934,6 +1007,8 @@ qboolean R_Init_Video( ref_graphic_apis_t type )
 			Con_Reportf( S_ERROR  "Couldn't initialize OpenGL: %s\n", SDL_GetError());
 			return false;
 		}
+		break;
+	case REF_VULKAN:
 		break;
 	default:
 		Host_Error( "Can't initialize unknown context type %d!\n", type );

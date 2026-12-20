@@ -522,14 +522,8 @@ static void SV_TouchLinks( edict_t *ent, areanode_t *node )
 			if( touch == ent || touch->v.solid != SOLID_TRIGGER ) // disabled ?
 				continue;
 
-			if( touch->v.groupinfo && ent->v.groupinfo )
-			{
-				if( svs.groupop == GROUP_OP_AND && !FBitSet( touch->v.groupinfo, ent->v.groupinfo ))
-					continue;
-
-				if( svs.groupop == GROUP_OP_NAND && FBitSet( touch->v.groupinfo, ent->v.groupinfo ))
-					continue;
-			}
+			if( !SV_CheckGroupTrace( touch, ent ))
+				continue;
 
 			if( !BoundsIntersect( ent->v.absmin, ent->v.absmax, touch->v.absmin, touch->v.absmax ))
 				continue;
@@ -725,10 +719,7 @@ static void SV_WaterLinks( const vec3_t origin, int *pCont, areanode_t *node )
 
 		if( touch->v.groupinfo )
 		{
-			if( svs.groupop == GROUP_OP_AND && !FBitSet( touch->v.groupinfo, svs.groupmask ))
-				continue;
-
-			if( svs.groupop == GROUP_OP_NAND && FBitSet( touch->v.groupinfo, svs.groupmask ))
+			if( !SV_CheckGroupOp( svs.groupop, touch->v.groupinfo, svs.groupmask ))
 				continue;
 		}
 
@@ -1084,8 +1075,9 @@ void SV_CustomClipMoveToEntity( edict_t *ent, const vec3_t start, vec3_t mins, v
 	}
 	else
 	{
-		// function is missed, so we didn't hit anything
-		trace->allsolid = false;
+		// no callbacks are provided, so the game doesn't know about SOLID_CUSTOM:
+		// clip against the entity bbox, like GoldSrc does for out-of-range solid values
+		SV_ClipMoveToEntity( ent, start, mins, maxs, end, trace );
 	}
 }
 
@@ -1101,14 +1093,8 @@ static qboolean SV_ClipToEntity( edict_t *touch, moveclip_t *clip )
 	trace_t	trace;
 	model_t	*mod;
 
-	if( touch->v.groupinfo && SV_IsValidEdict( clip->passedict ) && clip->passedict->v.groupinfo != 0 )
-	{
-		if( svs.groupop == GROUP_OP_AND && !FBitSet( touch->v.groupinfo, clip->passedict->v.groupinfo ))
-			return true;
-
-		if( svs.groupop == GROUP_OP_NAND && FBitSet( touch->v.groupinfo, clip->passedict->v.groupinfo ))
-			return true;
-	}
+	if( SV_IsValidEdict( clip->passedict ) && !SV_CheckGroupTrace( touch, clip->passedict ))
+		return true;
 
 	if( touch == clip->passedict || touch->v.solid == SOLID_NOT )
 		return true;
@@ -1549,13 +1535,14 @@ static qboolean SV_RecursiveLightPoint( model_t *model, mnode_t *node, const vec
 		s = DotProduct( mid, info->lmvecs[0] ) + info->lmvecs[0][3];
 		t = DotProduct( mid, info->lmvecs[1] ) + info->lmvecs[1][3];
 
-		if( s < info->lightmapmins[0] || t < info->lightmapmins[1] )
+		// NaN must not pass
+		if( !( s >= info->lightmapmins[0] && t >= info->lightmapmins[1] ))
 			continue;
 
 		ds = s - info->lightmapmins[0];
 		dt = t - info->lightmapmins[1];
 
-		if ( ds > info->lightextents[0] || dt > info->lightextents[1] )
+		if( !( ds <= info->lightextents[0] && dt <= info->lightextents[1] ))
 			continue;
 
 		if( !surf->samples )
@@ -1601,7 +1588,14 @@ void SV_SetLightStyle( int style, const char* s, float f )
 {
 	int	j;
 
+	if( style < 0 || style >= MAX_LIGHTSTYLES )
+	{
+		Con_Printf( S_ERROR "%s: bad lightstyle %d\n", __func__, style );
+		return;
+	}
+
 	j = Q_strncpy( sv.lightstyles[style].pattern, s, sizeof( sv.lightstyles[0].pattern ));
+	j = Q_min( j, (int)sizeof( sv.lightstyles[0].pattern ) - 1 );
 	sv.lightstyles[style].time = f;
 	sv.lightstyles[style].length = j;
 

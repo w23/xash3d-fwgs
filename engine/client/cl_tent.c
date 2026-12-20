@@ -270,7 +270,8 @@ static void CL_TempEntPlaySound( TEMPENTITY *pTemp, float damp )
 	const char	*soundname = NULL;
 	qboolean	isshellcasing = false;
 
-	Assert( pTemp != NULL );
+	if( !pTemp )
+		return;
 
 	float fvol = 0.8f;
 
@@ -353,9 +354,7 @@ static int CL_TempEntAddEntity( cl_entity_t *pEntity )
 {
 	vec3_t mins, maxs;
 
-	Assert( pEntity != NULL );
-
-	if( !pEntity->model )
+	if( !pEntity || !pEntity->model )
 		return 0;
 
 	VectorAdd( pEntity->origin, pEntity->model->mins, mins );
@@ -1852,7 +1851,7 @@ void CL_ParseTempEntity( sizebuf_t *msg, connprotocol_t proto )
 	sound_t	hSound;
 	const char *name;
 
-	if( proto != PROTO_GOLDSRC )
+	if( !COM_IsGoldSrcProtocol( proto ))
 	{
 		int iSize = MSG_ReadWord( msg );
 
@@ -2396,7 +2395,8 @@ void CL_SetLightstyle( int style, const char *s, float f )
 
 	lightstyle_t *ls = &cl.lightstyles[style];
 
-	ls->length = Q_strncpy( ls->pattern, s, sizeof( ls->pattern ));
+	int len = Q_strncpy( ls->pattern, s, sizeof( ls->pattern ));
+	ls->length = Q_min( len, (int)sizeof( ls->pattern ) - 1 );
 	ls->time = f; // set local time
 
 	for( int i = 0; i < ls->length; i++ )
@@ -2443,6 +2443,57 @@ static void CL_ClearDlights( void )
 	memset( cl_elights, 0, sizeof( cl_elights ));
 }
 
+static dlight_t *CL_InitLight( dlight_t *dl, int key )
+{
+	memset( dl, 0, sizeof( *dl ));
+	dl->key = key;
+	return dl;
+}
+
+static dlight_t *CL_AllocLight( dlight_t *lights, size_t max_lights, int key )
+{
+	if( key )
+	{
+		for( size_t i = 0; i < max_lights; i++ )
+		{
+			if( lights[i].key == key )
+				return CL_InitLight( &lights[i], key );
+		}
+	}
+
+	for( size_t i = 0; i < max_lights; i++ )
+	{
+		if( lights[i].key == 0 && lights[i].die < cl.time )
+			return CL_InitLight( &lights[i], key );
+	}
+
+	return CL_InitLight( &lights[0], key );
+}
+
+static void CL_DecayLightsArray( dlight_t *lights, size_t max_lights )
+{
+	const float time = cl.time;
+	const float dt = cl.time - cl.oldtime;
+
+	for( size_t i = 0; i < max_lights; i++ )
+	{
+		dlight_t *dl = &lights[i];
+
+		if( !dl->radius )
+			continue;
+
+		if( dl->die < time )
+		{
+			memset( dl, 0, sizeof( *dl ));
+			continue;
+		}
+
+		dl->radius -= dt * dl->decay;
+		if( dl->radius <= 0 )
+			memset( dl, 0, sizeof( *dl ));
+	}
+}
+
 /*
 ===============
 CL_AllocDlight
@@ -2451,41 +2502,7 @@ CL_AllocDlight
 */
 dlight_t *CL_AllocDlight( int key )
 {
-	dlight_t	*dl;
-	int	i;
-
-	// first look for an exact key match
-	if( key )
-	{
-		for( i = 0, dl = cl_dlights; i < MAX_DLIGHTS; i++, dl++ )
-		{
-			if( dl->key == key )
-			{
-				// reuse this light
-				memset( dl, 0, sizeof( *dl ));
-				dl->key = key;
-				return dl;
-			}
-		}
-	}
-
-	// then look for anything else
-	for( i = 0, dl = cl_dlights; i < MAX_DLIGHTS; i++, dl++ )
-	{
-		if( dl->die < cl.time && dl->key == 0 )
-		{
-			memset( dl, 0, sizeof( *dl ));
-			dl->key = key;
-			return dl;
-		}
-	}
-
-	// otherwise grab first dlight
-	dl = &cl_dlights[0];
-	memset( dl, 0, sizeof( *dl ));
-	dl->key = key;
-
-	return dl;
+	return CL_AllocLight( cl_dlights, MAX_DLIGHTS, key );
 }
 
 /*
@@ -2496,41 +2513,7 @@ CL_AllocElight
 */
 dlight_t *CL_AllocElight( int key )
 {
-	dlight_t	*dl;
-	int	i;
-
-	// first look for an exact key match
-	if( key )
-	{
-		for( i = 0, dl = cl_elights; i < MAX_ELIGHTS; i++, dl++ )
-		{
-			if( dl->key == key )
-			{
-				// reuse this light
-				memset( dl, 0, sizeof( *dl ));
-				dl->key = key;
-				return dl;
-			}
-		}
-	}
-
-	// then look for anything else
-	for( i = 0, dl = cl_elights; i < MAX_ELIGHTS; i++, dl++ )
-	{
-		if( dl->die < cl.time && dl->key == 0 )
-		{
-			memset( dl, 0, sizeof( *dl ));
-			dl->key = key;
-			return dl;
-		}
-	}
-
-	// otherwise grab first dlight
-	dl = &cl_elights[0];
-	memset( dl, 0, sizeof( *dl ));
-	dl->key = key;
-
-	return dl;
+	return CL_AllocLight( cl_elights, MAX_ELIGHTS, key );
 }
 
 /*
@@ -2541,55 +2524,23 @@ CL_DecayLights
 */
 void CL_DecayLights( void )
 {
-	const float time = cl.time;
-	const float dt = cl.time - cl.oldtime;
-
-	for( int i = 0; i < MAX_DLIGHTS; i++ )
-	{
-		dlight_t *dl = &cl_dlights[i];
-
-		if( !dl->radius )
-			continue;
-
-		if( dl->die < time )
-		{
-			memset( dl, 0, sizeof( *dl ));
-			continue;
-		}
-
-		dl->radius -= dt * dl->decay;
-		if( dl->radius <= 0 )
-			memset( dl, 0, sizeof( *dl ));
-	}
-
-	for( int i = 0; i < MAX_ELIGHTS; i++ )
-	{
-		dlight_t *dl = &cl_elights[i];
-
-		if( !dl->radius )
-			continue;
-
-		if( dl->die < time )
-		{
-			memset( dl, 0, sizeof( *dl ));
-			continue;
-		}
-
-		dl->radius -= dt * dl->decay;
-		if( dl->radius <= 0 )
-			memset( dl, 0, sizeof( *dl ));
-	}
+	CL_DecayLightsArray( cl_dlights, MAX_DLIGHTS );
+	CL_DecayLightsArray( cl_elights, MAX_ELIGHTS );
 }
 
 dlight_t *CL_GetDynamicLight( int number )
 {
-	Assert( number >= 0 && number < MAX_DLIGHTS );
+	if( number < 0 || number >= MAX_DLIGHTS )
+		return &cl_dlights[0]; // do not let DLL to corrupt memory, can't return NULL here
+
 	return &cl_dlights[number];
 }
 
 dlight_t *CL_GetEntityLight( int number )
 {
-	Assert( number >= 0 && number < MAX_ELIGHTS );
+	if( number < 0 || number >= MAX_ELIGHTS )
+		return &cl_elights[0]; // do not let DLL to corrupt memory, can't return NULL here
+
 	return &cl_elights[number];
 }
 
@@ -2721,7 +2672,7 @@ void CL_AddEntityEffects( cl_entity_t *ent )
 		{
 			if( Host_IsQuakeCompatible( ))
 				R_EntityDimlight( ent, ent->index );
-			else
+			else if ( !REF_GET_PARM( PARM_MODERNFLASHLIGHT, 1))
 				CL_UpdateFlashlight( ent );
 		}
 	}
@@ -2901,7 +2852,7 @@ static void CL_PlayerDecal( int playernum, int customIndex, int entityIndex, flo
 	int		textureIndex = 0;
 	customization_t	*pCust = NULL;
 
-	if( playernum < MAX_CLIENTS )
+	if( playernum >= 0 && playernum < MAX_CLIENTS )
 		pCust = cl.players[playernum].customdata.pNext;
 
 	if( pCust != NULL && pCust->pBuffer != NULL && pCust->pInfo != NULL )
