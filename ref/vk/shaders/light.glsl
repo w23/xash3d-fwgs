@@ -37,9 +37,18 @@ void computePointLights(vec3 P, vec3 N, uint cluster_index, vec3 view_dir, Mater
 	//diffuse = vec3(1.);//float(lights.m.num_point_lights) / 64.);
 #define USE_CLUSTERS
 #ifdef USE_CLUSTERS
-	const uint num_point_lights = uint(light_grid.clusters_[cluster_index].num_point_lights);
-	for (uint j = 0; j < num_point_lights; ++j) {
-		const uint i = uint(light_grid.clusters_[cluster_index].point_lights[j]);
+	// Sample the reserved sun independently of cluster contents, then skip its
+	// cluster entry so each shading point receives exactly one sun sample.
+	const bool single_environment = lights.m.single_environment_light != 0u;
+	const uint environment_count = single_environment ? 1u : 0u;
+	const uint num_point_lights = cluster_index < MAX_LIGHT_CLUSTERS
+		? uint(light_grid.clusters_[cluster_index].num_point_lights) : 0u;
+	for (uint j = 0; j < num_point_lights + environment_count; ++j) {
+		const bool environment_sample = single_environment && j == 0u;
+		const uint i = environment_sample ? 0u
+			: uint(light_grid.clusters_[cluster_index].point_lights[j - environment_count]);
+		if (single_environment && !environment_sample && i == 0u)
+			continue;
 
 		// HACK: work around corrupted/stale cluster indexes
 		// See https://github.com/w23/xash3d-fwgs/issues/730
@@ -48,6 +57,9 @@ void computePointLights(vec3 P, vec3 N, uint cluster_index, vec3 view_dir, Mater
 #else
 	for (uint i = 0; i < lights.m.num_point_lights; ++i) {
 #endif
+
+		if (all(equal(lights.m.point_lights[i].color_stopdot.rgb, vec3(0.0))))
+			continue;
 
 #if LIGHT_POINT_ANALYTIC
         PointLight sampled_light=lights.m.point_lights[i];
@@ -244,11 +256,16 @@ void computeLighting(vec3 P, vec3 N, vec3 view_dir, MaterialProperties material,
 	const uint cluster_index = uint(dot(light_cell, ivec3(1, lights.m.grid_size.x, lights.m.grid_size.x * lights.m.grid_size.y)));
 
 #ifdef USE_CLUSTERS
-	if (any(greaterThanEqual(light_cell, lights.m.grid_size)) || cluster_index >= MAX_LIGHT_CLUSTERS) {
+	if (any(lessThan(light_cell, ivec3(0))) || any(greaterThanEqual(light_cell, lights.m.grid_size)) || cluster_index >= MAX_LIGHT_CLUSTERS) {
 #ifdef DEBUG_VALIDATE_EXTRA
 		debugPrintfEXT("light_cell=(%d,%d,%d) OOB size=(%d, %d, %d)", PRIVEC3(light_cell), PRIVEC3(lights.m.grid_size));
 #endif
-		return; // vec3(1., 0., 0.);
+#if LIGHT_POINT
+		if (lights.m.single_environment_light != 0u) {
+			computePointLights(P, N, MAX_LIGHT_CLUSTERS, view_dir, material, xi, diffuse, specular);
+		}
+#endif
+		return;
 	}
 #endif
 

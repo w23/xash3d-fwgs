@@ -73,11 +73,18 @@ void updatePixel(ivec2 pix) {
 
         uint cluster;
 
-        if (lcLoadCluster(P, cluster)) {
-            uint count = min(uint(light_grid.clusters_[cluster].num_point_lights), MAX_VISIBLE_POINT_LIGHTS);
+        bool clustered = lcLoadCluster(P, cluster);
+        bool single_environment = lights.m.single_environment_light != 0u;
+        uint environment_count = single_environment ? 1u : 0u;
+        if (clustered || single_environment) {
+            uint count = clustered ? min(uint(light_grid.clusters_[cluster].num_point_lights), MAX_VISIBLE_POINT_LIGHTS) : 0u;
 
-            for (uint j = 0u; j < count; ++j) {
-                uint id = uint(light_grid.clusters_[cluster].point_lights[j]);
+            for (uint j = 0u; j < count + environment_count; ++j) {
+                bool environment_sample = single_environment && j == 0u;
+                uint id = environment_sample ? 0u : uint(light_grid.clusters_[cluster].point_lights[j - environment_count]);
+                if (single_environment && !environment_sample && id == 0u) {
+                    continue;
+                }
 
                 if (id >= lights.m.num_point_lights) {
                     continue;

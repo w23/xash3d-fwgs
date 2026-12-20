@@ -201,7 +201,8 @@ struct PolygonLight {
 struct LightsMetadata {
 	uint num_polygons;
 	uint num_point_lights;
-	PAD(2)
+	uint single_environment_light;
+	PAD(1)
 	ivec3 grid_min_cell;
 	PAD(1)
 	ivec3 grid_size;

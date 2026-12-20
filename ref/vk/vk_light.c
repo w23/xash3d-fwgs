@@ -111,6 +111,7 @@ static struct {
 
 	int num_point_lights;
 	vk_point_light_t point_lights[MAX_POINT_LIGHTS];
+	qboolean single_environment_light;
 
 	int num_polygon_vertices;
 	vec3_t polygon_vertices[MAX_SURFACE_LIGHTS * 7];
@@ -636,6 +637,11 @@ static qboolean addSurfaceLightToCell( int cell_index, int polygon_light_index )
 static qboolean addLightToCell( int cell_index, int light_index ) {
 	vk_lights_cell_t *const cluster = g_lights_.cells + cell_index;
 
+	for (int i = 0; i < cluster->num_point_lights; ++i) {
+		if (cluster->point_lights[i] == light_index)
+			return true;
+	}
+
 	if (cluster->num_point_lights == MAX_VISIBLE_POINT_LIGHTS)
 		return false;
 
@@ -798,10 +804,11 @@ static int addPointLight( const vec3_t origin, const vec3_t color, float radius,
 }
 
 static int addSpotLight( const vk_light_entity_t *le, float radius, float solid_angle, int lightstyle, float hack_attenuation, qboolean all_clusters ) {
-	const int index = g_lights_.num_point_lights;
+	const qboolean replace_environment = g_lights_.single_environment_light && le->type == LightTypeEnvironment;
+	const int index = replace_environment ? 0 : g_lights_.num_point_lights;
 	vk_point_light_t *const plight = g_lights_.point_lights + index;
 
-	if (g_lights_.num_point_lights >= MAX_POINT_LIGHTS) {
+	if (!replace_environment && g_lights_.num_point_lights >= MAX_POINT_LIGHTS) {
 		ERROR_THROTTLED(10, "Too many lights, MAX_POINT_LIGHTS=%d", MAX_POINT_LIGHTS);
 		return -1;
 	}
@@ -819,7 +826,6 @@ static int addSpotLight( const vk_light_entity_t *le, float radius, float solid_
 	VectorCopy(le->origin, plight->origin);
 	plight->radius = radius;
 
-	VectorCopy(plight->base_color, plight->color);
 	plight->lightstyle = lightstyle;
 
 	VectorCopy(le->dir, plight->dir);
@@ -843,6 +849,12 @@ static int addSpotLight( const vk_light_entity_t *le, float radius, float solid_
 	}
 
 	VectorScale(le->color, hack_attenuation, plight->base_color);
+	VectorCopy(plight->base_color, plight->color);
+
+	// Slot 0 already belongs to every cell. Replacing it must not append
+	// another light or add another cluster reference.
+	if (replace_environment)
+		return index;
 
 	if (all_clusters)
 		addPointLightToAllClusters( index );
@@ -986,6 +998,18 @@ static void processStaticPointLights( void ) {
 	ASSERT(world);
 
 	g_lights_.num_point_lights = 0;
+	g_lights_.single_environment_light = CVAR_TO_BOOL(rt_single_environment_light);
+	if (g_lights_.single_environment_light) {
+		g_lights_.point_lights[0] = (vk_point_light_t){
+			.flags = LightFlag_Environment,
+			.lightstyle = -1,
+			.dir = {0.f, 0.f, -1.f},
+			.stopdot2_or_costheta = 1.f,
+		};
+		g_lights_.num_point_lights = 1;
+		for (int i = 0; i < g_lights_.grid.cells; ++i)
+			addLightToCell(i, 0);
+	}
 	for (int i = 0; i < g_map_entities.num_lights; ++i) {
 		const vk_light_entity_t *le = g_map_entities.lights + i;
 		const float default_radius = 2.f; // TODO tune
@@ -1015,7 +1039,7 @@ static void processStaticPointLights( void ) {
 				continue;
 		}
 
-		if (index < 0)
+		if (index < 0 && !g_lights_.single_environment_light)
 			break;
 	}
 	APROF_SCOPE_END(static_lights);
@@ -1269,6 +1293,19 @@ int RT_LightAddPolygon(const rt_light_add_polygon_t *addpoly) {
 }
 
 void RT_LightsFrameBegin( void ) {
+	// Frame begin also runs in the menu before a world has been loaded.
+	// Leave the mode pending there; map loading initializes the light lists.
+	if (WORLDMODEL && g_lights_.single_environment_light != CVAR_TO_BOOL(rt_single_environment_light)) {
+		// Rebuild point lists only; polygon lists and their static suffix stay valid.
+		for (int i = 0; i < g_lights_.grid.cells; ++i) {
+			g_lights_.cells[i].num_point_lights = 0;
+			g_lights_.cells[i].frame_sequence = g_lights_.frame_sequence;
+		}
+		processStaticPointLights();
+		g_lights_.num_static.point_lights = g_lights_.num_point_lights;
+		for (int i = 0; i < g_lights_.grid.cells; ++i)
+			g_lights_.cells[i].num_static.point_lights = g_lights_.cells[i].num_point_lights;
+	}
 	g_lights_.num_polygons = g_lights_.num_static.polygons;
 	g_lights_.num_point_lights = g_lights_.num_static.point_lights;
 	g_lights_.num_polygon_vertices = g_lights_.num_static.polygon_vertices;
@@ -1413,6 +1450,7 @@ static void uploadPolygonLights( struct LightsMetadata *metadata ) {
 
 static void uploadPointLights( struct LightsMetadata *metadata ) {
 	metadata->num_point_lights = g_lights_.num_point_lights;
+	metadata->single_environment_light = g_lights_.single_environment_light;
 	for (int i = 0; i < g_lights_.num_point_lights; ++i) {
 		vk_point_light_t *const src = g_lights_.point_lights + i;
 		struct PointLight *const dst = metadata->point_lights + i;

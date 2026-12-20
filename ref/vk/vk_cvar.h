@@ -28,6 +28,7 @@ void VK_LoadCvarsAfterInit( void );
 	X(rt_force_disable) \
 	X(rt_enable) \
 	X(rt_bounces) \
+	X(rt_single_environment_light) \
 	X(rt_bloom) \
 	X(rt_water_volumetric) \
 	X(rt_fog_volume_test) \

@@ -43,6 +43,7 @@ void VK_LoadCvarsAfterInit( void )
 	if (vk_core.rtx) {
 		rt_enable = gEngine.Cvar_Get( "rt_enable", "1", FCVAR_GLCONFIG, "Enable or disable Ray Tracing mode" );
 		rt_bounces = gEngine.Cvar_Get( "rt_bounces", "3", FCVAR_GLCONFIG, "Path tracing ray bounces" );
+		rt_single_environment_light = gEngine.Cvar_Get("rt_single_environment_light", "1", FCVAR_GLCONFIG, "Reserve slot 0 for one environment light, replace it on addition and always sample it in every cluster");
 		rt_bloom = gEngine.Cvar_Get("rt_bloom", "1", FCVAR_GLCONFIG, "Enable HDR bloom");
 		rt_water_volumetric = gEngine.Cvar_Get("rt_water_volumetric", "1", FCVAR_GLCONFIG, "Replace liquid fog with lit single scattering and absorption");
 		rt_fog_volume_test = gEngine.Cvar_Get("rt_fog_volume_test", "0", 0, "Place a stationary fog cube at the camera on 0 to 1 transition (10m sides by default); 0 removes it");
