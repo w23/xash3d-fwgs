@@ -108,6 +108,7 @@ static void applyMaterialToKusok(vk_kusok_data_t* kusok, const vk_render_geometr
 		.metalness = mat->metalness,
 		.normal_scale = mat->normal_scale,
 		.ao_strength = mat->ao_strength,
+		.ao_direct_strength = mat->ao_direct_strength,
 		.height_scale = mat->height_scale,
 		.height_center = mat->height_center,
 		.triplanar = { mat->triplanar ? 1.f : 0.f, mat->triplanar_size, mat->triplanar_blend, 0.f },

@@ -67,6 +67,7 @@ Reload using `rt_debug_reload_patches` to rebuild normals and reload materials.
 | --- | --- | --- |
 | `ao_map` | Linear texture, R channel: 0 occluded, 1 open | No map (AO 1) |
 | `ao_strength` | AO strength, 0..1 | 1 |
+| `ao_direct_strength` | Apply AO to direct diffuse/specular light and caustics, 0..1 | 0 |
 | `height_map` | Linear texture, R channel: 0 lowest, 1 highest | No map |
 | `height_scale` | Full virtual height range in world units, 0..65504; 0 disables relief mapping | 0 (disabled) |
 | `height_center` | Height value at the geometric surface, 0..1 | 0.5 |
@@ -79,6 +80,7 @@ For example, extend an existing material using paths relative to its `.mat` file
     "inherit" "$current"
     "ao_map" "brick_ao.png"
     "ao_strength" "1"
+    "ao_direct_strength" "1"
     "height_map" "brick_height.png"
     "height_scale" "2"
     "height_center" "0.5"
@@ -87,15 +89,23 @@ For example, extend an existing material using paths relative to its `.mat` file
 
 Both maps and scalar settings participate in material inheritance and reload.
 AO is `mix(1, texture.r, ao_strength)` and is stored in `material_rmxx.b`;
-R/G remain roughness/metalness and W remains reserved. The material debug view
-shows these three channels. AO attenuates opaque diffuse GI and indirect
-reflections after filtering. Reflection occlusion currently uses the same scalar
-AO, without bent normals or a directional specular-occlusion model. Direct
-diffuse/specular, emission and water caustics are not multiplied by AO.
-Decals blend their AO with coverage; a decal without an AO map contributes AO 1.
-Translucent reflections and their uncached diffuse fallback also use AO. Their
-combined direct/indirect diffuse light cache is left unchanged to preserve direct
-lighting. AO does not alter diffuse transfers inside the light cache.
+R/G remain roughness/metalness. W stores direct visibility as
+`mix(1, AO, ao_direct_strength)`. The material debug view shows R/G/B.
+AO attenuates opaque diffuse GI and indirect reflections after filtering.
+Reflection occlusion uses the same scalar AO, without bent normals or a
+directional specular-occlusion model.
+
+`ao_direct_strength 0` preserves direct lighting. At `1`, AO also fully attenuates
+direct diffuse light, dielectric/metallic highlights and water caustics: a black
+AO texel with `ao_strength 1` receives no surface lighting or reflections.
+Intermediate values blend the direct effect. A missing AO map stays fully open.
+Emission is unchanged. Decals blend both visibility channels with coverage;
+a decal without an AO map contributes visibility 1.
+
+Translucent reflections and their uncached diffuse fallback use indirect AO.
+Their combined direct/indirect diffuse light cache, including surfaces seen in
+cached reflections, uses direct AO when opted in. AO does not alter diffuse
+transfers inside the light cache. White-furnace validation bypasses both AO terms.
 
 Relief mapping runs after a committed camera-path hit, before material texture
 sampling, with up to 12 linear steps followed by 4 binary boundary refinements.

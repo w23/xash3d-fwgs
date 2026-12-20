@@ -27,6 +27,7 @@ static r_vk_material_t k_default_material = {
 	.roughness = 1.f,
 	.normal_scale = 1.f,
 	.ao_strength = 1.f,
+	.ao_direct_strength = 0.f,
 	.height_scale = 0.f,
 	.height_center = 0.5f,
 	.refraction_ior = 0.f,
@@ -454,6 +455,12 @@ static void loadMaterialsFromFile( const char *filename, int depth ) {
 					current_material.ao_strength = strength;
 				else
 					ERR("Invalid ao_strength '%s' in material '%s' (expected 0..1)", value, name);
+			} else if (Q_stricmp(key, "ao_direct_strength") == 0) {
+				float strength;
+				if (sscanf(value, "%f", &strength) == 1 && strength >= 0.f && strength <= 1.f)
+					current_material.ao_direct_strength = strength;
+				else
+					ERR("Invalid ao_direct_strength '%s' in material '%s' (expected 0..1)", value, name);
 			} else if (Q_stricmp(key, "smooth_group") == 0) {
 				int group;
 				if (sscanf(value, "%d", &group) == 1 && group >= 0)

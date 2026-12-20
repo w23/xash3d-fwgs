@@ -35,6 +35,7 @@ float applyRtDecals(uint kusok_index, vec3 position_object,
 		base_color_a.a = coveredAlpha(base_color_a.a, alpha);
 		material_rmxx.rg = mix(material_rmxx.rg, roughness_metalness, alpha);
 		material_rmxx.b = mix(material_rmxx.b, ao, alpha);
+		material_rmxx.a = mix(material_rmxx.a, mix(1.0, ao, decal.ao_direct_strength), alpha);
 		emissive *= 1.0 - alpha;
 		revealage *= 1.0 - alpha;
 	}

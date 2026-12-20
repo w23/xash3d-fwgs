@@ -27,8 +27,9 @@ vec4 directColor(ivec2 pix, uint mode) {
         return vec4(0.0);
     }
 
-    const vec4 diffuse = imageLoad(direct_diffuse, pix);
-    const vec4 specular = imageLoad(direct_specular, pix);
+    const float direct_ao = lightingDirectAO(pix);
+    const vec4 diffuse = imageLoad(direct_diffuse, pix) * vec4(vec3(direct_ao), 1.0);
+    const vec4 specular = imageLoad(direct_specular, pix) * vec4(vec3(direct_ao), 1.0);
 
     switch (mode) {
     case DEBUG_DISPLAY_DIRECT_DIFF:

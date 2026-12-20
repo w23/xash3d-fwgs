@@ -29,6 +29,7 @@ typedef struct r_vk_material_s {
 	float metalness;
 	float normal_scale;
 	float ao_strength;
+	float ao_direct_strength; // 0: indirect AO only; 1: also fully occlude direct lighting.
 	float height_scale; // Full relief height in world units; zero disables relief mapping.
 	float height_center;
 	float refraction_ior; // 0: vanilla alpha blending; >=1: physical reflection/transmission.

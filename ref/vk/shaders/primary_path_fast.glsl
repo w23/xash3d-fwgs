@@ -147,7 +147,8 @@ vec3 cachedReflection(vec3 origin, vec3 direction, float roughness, float path_l
 		primaryRayHit(rq, hit, path_length);
 		if (hit.hit_t.w > 0.0) {
 			return SRGBtoLINEAR(blend.rgb) + blend.a *
-				(lcCachedIrradiance(rayLightmapUV(rq), normalDecode(hit.normals_gs.zw)) * hit.base_color_a.rgb + hit.emissive.rgb);
+				(lcCachedIrradiance(rayLightmapUV(rq), normalDecode(hit.normals_gs.zw))
+				* ((ubo.ubo.debug_flags & DEBUG_FLAG_WHITE_FURNACE) != 0u ? 1.0 : hit.material_rmxx.a) * hit.base_color_a.rgb + hit.emissive.rgb);
 		}
 		break;
 	}
@@ -184,16 +185,16 @@ vec3 shadeTranslucent(rayQueryEXT rq, RayPayloadPrimary hit, OpticalInterface su
 		reflected *= reflectance;
 	}
 
-	// The diffuse cache combines direct and indirect light, so do not blanket-occlude it.
+	// The combined cache receives direct AO only when the material opts in.
 	float ao = hit.material_rmxx.b;
+	float direct_ao = hit.material_rmxx.a;
 
 	if ((ubo.ubo.debug_flags & DEBUG_FLAG_WHITE_FURNACE) != 0u) {
 		ao = 1.0;
+		direct_ao = 1.0;
 	}
 
-	if (!has_lightmap) {
-		irradiance *= ao;
-	}
+	irradiance *= has_lightmap ? direct_ao : ao;
 
 	reflected *= ao;
 

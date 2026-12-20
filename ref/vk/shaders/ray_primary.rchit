@@ -64,7 +64,7 @@ void main() {
 	}
 
 	payload.material_rmxx.b = ao;
-	payload.material_rmxx.a = 0.0;
+	payload.material_rmxx.a = mix(1.0, ao, kusok.material.ao_direct_strength);
 
 	if (kusok.material.tex_base_color == TEX_BASE_SKYBOX) {
 		payload.emissive.rgb = sampleSkybox(gl_WorldRayDirectionEXT);

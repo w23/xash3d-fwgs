@@ -126,6 +126,8 @@ struct Material {
 	uint tex_height;
 	float height_scale;
 	float height_center;
+	float ao_direct_strength;
+	PAD(3)
 
 	// x: enabled, y: units per tile, z: blend exponent, w: reserved.
 	vec4 triplanar;
@@ -175,6 +177,8 @@ struct RtDecal {
 	uint tex_metalness;
 	uint tex_ao;
 	float ao_strength;
+	float ao_direct_strength;
+	PAD(3)
 };
 
 struct PointLight {

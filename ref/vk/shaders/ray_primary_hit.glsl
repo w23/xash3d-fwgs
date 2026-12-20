@@ -213,7 +213,7 @@ float primaryRayHit(rayQueryEXT rq, inout RayPayloadPrimary payload,
 	}
 
 	payload.material_rmxx.b = ao;
-	payload.material_rmxx.a = 0.0;
+	payload.material_rmxx.a = mix(1.0, ao, material.ao_direct_strength);
 
 	const float decal_revealage = apply_decals
 		? applyRtDecals(uint(geom.kusok_index), decal_position_object,

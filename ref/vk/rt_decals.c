@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <string.h>
 
-STATIC_ASSERT(sizeof(struct RtDecal) == 80, "RtDecal must match std430 layout");
+STATIC_ASSERT(sizeof(struct RtDecal) == 96, "RtDecal must match std430 layout");
 STATIC_ASSERT(offsetof(struct RtDecal, base_color) == 16, "RtDecal.base_color offset must match std430");
 STATIC_ASSERT(offsetof(struct RtDecal, projection_u) == 32, "RtDecal.projection_u offset must match std430");
 STATIC_ASSERT(offsetof(struct RtDecal, projection_v) == 48, "RtDecal.projection_v offset must match std430");
@@ -79,6 +79,7 @@ static void fillRtDecal(struct RtDecal *out, const decal_t *decal) {
 		.tex_metalness = material.tex_metalness,
 		.tex_ao = material.tex_ao,
 		.ao_strength = material.ao_strength,
+		.ao_direct_strength = material.ao_direct_strength,
 		.projection_u = { basis_u[0], basis_u[1], basis_u[2], 0.5f - decal->dx },
 		.projection_v = { basis_v[0], basis_v[1], basis_v[2], 0.5f - decal->dy },
 	};
