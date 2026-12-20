@@ -3,4 +3,5 @@
 #define FAST_RAY reflection_direction_pdf
 #define FAST_PACK_OUT out_reflection_fast_packed
 #define FAST_COLOR_OUT out_reflection_fast_color
+#define FAST_BLOCKS_OUT out_reflection_fast_firefly_blocks
 #include "spatial_fast_prepare.glsl"

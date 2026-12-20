@@ -6,11 +6,11 @@
 #include "noise.glsl"
 #include "brdf.glsl"
 #include "spatial_fast_pack.glsl"
-#include "firefly_sampling_config.glsl"
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0) uniform UBO { UniformBuffer ubo; } ubo;
 layout(set=0,binding=1,rgba32ui) uniform readonly uimage2D FAST_PACK_IN;
 layout(set=0,binding=2,rgba16f) uniform readonly image2D FAST_RAW_COLOR;
+layout(set=0,binding=3,rgba32ui) uniform readonly uimage2D FAST_BLOCKS_IN;
 layout(set=0,binding=20,rgba16f) uniform writeonly image2D FAST_FILTERED_COLOR;
 
 float fireflyLuma(vec3 x) {
@@ -37,18 +37,20 @@ void main() {
         vec3 normal = fastUnoct(center.x >> 16);
         float alpha = fastRough(center) * fastRough(center);
         float sum = 0.0, squares = 0.0, weight_sum = 0.0;
-        // Sparse HistoryFix-style neighborhood; exclude the central 3x3.
-        for (int y = -FIREFLY_SAMPLE_RADIUS; y <= FIREFLY_SAMPLE_RADIUS; y += FIREFLY_SAMPLE_STEP) {
-            for (int x = -FIREFLY_SAMPLE_RADIUS; x <= FIREFLY_SAMPLE_RADIUS; x += FIREFLY_SAMPLE_STEP) {
-                if (abs(x) <= 1 && abs(y) <= 1) {
+        // 8x8 footprint: 4x4 blocks minus the central 2x2 (4x4 pixels).
+        // Parity keeps the excluded region close to p and always excludes its block.
+        ivec2 block_min = p / 2 - ivec2(2) + (p & ivec2(1));
+        ivec2 block_size = (ubo.ubo.res + ivec2(1)) / 2;
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                if (x >= 1 && x <= 2 && y >= 1 && y <= 2) {
                     continue;
                 }
-                ivec2 q = p + ivec2(x, y);
-
-                if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ubo.ubo.res))) {
+                ivec2 q = block_min + ivec2(x, y);
+                if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, block_size))) {
                     continue;
                 }
-                uvec4 neighbor = imageLoad(FAST_PACK_IN, q);
+                uvec4 neighbor = imageLoad(FAST_BLOCKS_IN, q);
                 float d = fastDepth(neighbor);
 
                 if (!(d > 0.0)) {
@@ -67,7 +69,7 @@ void main() {
                 if (w <= 0.0) {
                     continue;
                 }
-                float l = fireflyLuma(imageLoad(FAST_RAW_COLOR, q).rgb);
+                float l = uintBitsToFloat(neighbor.z);
 
                 sum += w * l;
                 squares += w * l * l;

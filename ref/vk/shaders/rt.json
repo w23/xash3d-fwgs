@@ -27,6 +27,11 @@
 				// Whole phase groups for both supported strides (2 and 3).
 				"divisor": [48, 48], "tiles": [48, 48]
 			},
+			"fast_firefly_blocks": {
+				"divisor": [2, 2],
+				"images": ["restir_diffuse_fast_firefly_blocks", "restir_specular_fast_firefly_blocks",
+				           "reflection_fast_firefly_blocks"]
+			},
 			"volumetric": {
 				"divisor": [2, 2],
 				"images": ["volume_raw", "volume_raw_guide", "volume_raw_anchor", "temporal_volume",

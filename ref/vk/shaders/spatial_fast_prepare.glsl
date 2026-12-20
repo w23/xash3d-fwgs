@@ -30,13 +30,21 @@ layout(set=0,binding=9,rgba8) uniform readonly image2D base_color_a;
 layout(set=0,binding=20,rgba32ui) uniform writeonly uimage2D FAST_PACK_OUT;
 layout(set=0,binding=21,rgba16f) uniform writeonly image2D FAST_COLOR_OUT;
 
+// One entry per invocation; all lanes participate, including partial edge groups.
+shared uvec4 firefly_block_samples[64];
+layout(set=0,binding=22,rgba32ui) uniform writeonly uimage2D FAST_BLOCKS_OUT;
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
 
-    if (any(greaterThanEqual(p, ubo.ubo.res)) || ubo.ubo.spatial_fast == 0u) {
+    if (ubo.ubo.spatial_fast == 0u) {
         return;
     }
-    vec4 pos = imageLoad(position_t, p);
+    bool in_bounds = all(lessThan(p, ubo.ubo.res));
+    vec4 pos = vec4(0);
+    if (in_bounds) {
+        pos = imageLoad(position_t, p);
+    }
     vec3 color = vec3(0);
     float importance = 0.0;
     uvec4 encoded = uvec4(0);
@@ -118,6 +126,31 @@ void main() {
 
         encoded = fastPack(depth, N, ray.xyz, R, rough, response, cone, confidence, valid, ray_length);
     }
-    imageStore(FAST_PACK_OUT, p, encoded);
-    imageStore(FAST_COLOR_OUT, p, vec4(clamp(color, vec3(0), vec3(65504)), clamp(importance, 0.0, 65504.0)));
+    color = clamp(color, vec3(0), vec3(65504));
+    if (in_bounds) {
+        imageStore(FAST_PACK_OUT, p, encoded);
+        imageStore(FAST_COLOR_OUT, p, vec4(color, clamp(importance, 0.0, 65504.0)));
+    }
+    uint lane = gl_LocalInvocationIndex;
+    float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    firefly_block_samples[lane] = uvec4(encoded.xy, floatBitsToUint(luma), uint(in_bounds));
+    barrier();
+
+    if (in_bounds && all(equal(ivec2(gl_LocalInvocationID.xy) & ivec2(1), ivec2(0)))) {
+        float sum = 0.0, count = 0.0;
+        uvec2 guide = uvec2(0);
+        for (uint y = 0u; y < 2u; ++y) {
+            for (uint x = 0u; x < 2u; ++x) {
+                uvec4 sample_data = firefly_block_samples[lane + y * 8u + x];
+                sum += uintBitsToFloat(sample_data.z);
+                count += float(sample_data.w);
+                // First surface in the block supplies the existing bilateral gates.
+                if ((guide.x & 65535u) == 0u && (sample_data.x & 65535u) != 0u) {
+                    guide = sample_data.xy;
+                }
+            }
+        }
+        // Store only the mean; intra-block variance is deliberately discarded.
+        imageStore(FAST_BLOCKS_OUT, p / 2, uvec4(guide, floatBitsToUint(sum / max(count, 1.0)), 0u));
+    }
 }

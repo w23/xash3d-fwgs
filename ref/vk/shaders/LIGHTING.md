@@ -477,8 +477,15 @@ are read only at the receiver. Changing fast mode resets temporal histories.
 
 Fast firefly rejection uses an upper-only mean + sigma*standard-deviation clamp.
 `rt_restir_spatial_fast_firefly_sigma 1` is the default; smaller values are stricter,
-and 0 clamps to the outer-ring mean. The radius-4 ring excludes the central 3x3
-and uses the existing packed gates. RGB is uniformly scaled and alpha preserved.
+and 0 clamps to the outer-ring mean. Prepare also writes a half-resolution auxiliary
+signal: mean luminance of each 2x2 block and packed geometry from its first surface.
+The firefly pass reads 12 blocks in a 4x4-block ring (8x8 pixels), excluding the
+central 2x2 blocks (4x4 pixels). Pixel parity shifts the footprint to keep the
+excluded region near the receiver and always exclude its own block. The existing
+packed depth/normal/roughness gates use the block representative. Sigma is computed
+from block means, deliberately reducing the influence of intra-block outliers.
+Only this auxiliary signal is averaged; the original receiver RGB is uniformly
+scaled. ReSTIR importance alpha is scaled too; reflection alpha is preserved.
 Rejection runs only after prepare, before spatial reconstruction.
 Spatial output feeds temporal directly; no post-spatial firefly or a-trous passes are added.
 

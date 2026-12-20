@@ -3,4 +3,5 @@
 #define FAST_PACK_IN restir_specular_fast_packed
 #define FAST_RAW_COLOR restir_specular_fast_color
 #define FAST_FILTERED_COLOR out_restir_specular_fast_filtered
+#define FAST_BLOCKS_IN restir_specular_fast_firefly_blocks
 #include "spatial_fast_firefly.glsl"
