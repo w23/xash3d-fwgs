@@ -139,13 +139,6 @@ typedef enum instance_e
 
 #define FORCE_DRAW_VERSION_TIME 5.0 // draw version for 5 seconds
 
-#ifdef _DEBUG
-void DBG_AssertFunction( qboolean fExpr, const char* szExpr, const char* szFile, int szLine, const char* szMessage );
-#define Assert( f )		DBG_AssertFunction( f, #f, __FILE__, __LINE__, NULL )
-#else
-#define Assert( f )
-#endif
-
 extern convar_t	gl_vsync;
 extern convar_t	scr_loading;
 extern convar_t	scr_download;
@@ -592,7 +585,7 @@ void Host_WriteServerConfig( const char *name );
 void Host_WriteOpenGLConfig( void );
 void Host_WriteVideoConfig( void );
 void Host_WriteConfig( void );
-void Host_Error( const char *error, ... ) FORMAT_CHECK( 1 );
+void Host_Error( const char *error, ... ) FORMAT_CHECK( 1 ) NORETURN;
 void Host_ValidateEngineFeatures( uint32_t mask, uint32_t features );
 void Host_Frame( double time );
 void Host_Credits( void );
@@ -741,8 +734,20 @@ typedef enum connprotocol_e
 	PROTO_CURRENT = 0, // Xash3D 49
 	// RIP Xash3D 48
 	PROTO_QUAKE = 2, // Quake 15
-	PROTO_GOLDSRC, // GoldSrc 48
+	PROTO_GOLDSRC_STEAM, // GoldSrc 48
+	PROTO_GOLDSRC_WON46, // GoldSrc 46
+	PROTO_GOLDSRC_WON45, // GoldSrc 45
 } connprotocol_t;
+
+static inline qboolean COM_IsGoldSrcProtocol( connprotocol_t proto )
+{
+	return proto == PROTO_GOLDSRC_STEAM || proto == PROTO_GOLDSRC_WON46 || proto == PROTO_GOLDSRC_WON45;
+}
+
+static inline qboolean COM_IsGoldSrcWONProtocol( connprotocol_t proto )
+{
+	return proto == PROTO_GOLDSRC_WON46 || proto == PROTO_GOLDSRC_WON45;
+}
 
 // shared calls
 struct physent_s;
@@ -758,6 +763,7 @@ qboolean CL_IsIntermission( void );
 qboolean CL_DisableVisibility( void );
 qboolean CL_IsRecordDemo( void );
 qboolean CL_IsPlaybackDemo( void );
+qboolean CL_IsFileRequested( const char *filename );
 qboolean UI_CreditsActive( void );
 void *UI_GetMenuFactory( void );
 int CL_GetMaxClients( void );
@@ -769,6 +775,7 @@ static inline qboolean CL_IsIntermission( void ) { return false; }
 static inline qboolean CL_DisableVisibility( void ) { return false; }
 static inline qboolean CL_IsRecordDemo( void ) { return false; }
 static inline qboolean CL_IsPlaybackDemo( void ) { return false; }
+static inline qboolean CL_IsFileRequested( const char *filename ) { return false; }
 static inline qboolean UI_CreditsActive( void ) { return false; }
 static inline void *UI_GetMenuFactory( void ) { return NULL; }
 static inline int CL_GetMaxClients( void ) { return SV_GetMaxClients(); }

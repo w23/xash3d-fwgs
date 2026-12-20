@@ -555,6 +555,7 @@ void V_PostRender( void )
 
 	if( draw_2d )
 	{
+		Touch_Draw( false );
 		SCR_RSpeeds();
 		SCR_NetSpeeds();
 		SCR_DrawPos();
@@ -569,10 +570,10 @@ void V_PostRender( void )
 		ref.dllFuncs.R_ShowTextures();
 		R_ShowTree();
 		UI_UpdateMenu( host.realtime );
+		Touch_Draw( true );
 		Con_DrawVersion();
 		Con_DrawConsole();
 		Con_DrawDebug(); // must be last
-		Touch_Draw();
 		OSK_Draw();
 		Platform_DrawCursor();
 

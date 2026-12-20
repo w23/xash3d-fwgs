@@ -242,10 +242,10 @@ static void Host_PrintBugcompUsage( const char *exename )
 
 	Host_MakeVersionString( version_str, sizeof( version_str ));
 
-	p += Q_snprintf( p, sizeof( usage_str ) - ( usage_str - p ), "Known bugcomp flags are:\n" );
+	p += Q_snprintf( p, sizeof( usage_str ) - ( p - usage_str ), "Known bugcomp flags are:\n" );
 	for( int i = 0; i < ARRAYSIZE( bugcomp_features ); i++ )
-		p += Q_snprintf( p, sizeof( usage_str ) - ( usage_str - p ), "   %s: %s\n", bugcomp_features[i].arg, bugcomp_features[i].msg );
-	p += Q_snprintf( p, sizeof( usage_str ) - ( usage_str - p ), "\nIt is possible to combine multiple flags with '+' characters.\nExample: -bugcomp flag1+flag2+flag3...\n" );
+		p += Q_snprintf( p, sizeof( usage_str ) - ( p - usage_str ), "   %s: %s\n", bugcomp_features[i].arg, bugcomp_features[i].msg );
+	p += Q_snprintf( p, sizeof( usage_str ) - ( p - usage_str ), "\nIt is possible to combine multiple flags with '+' characters.\nExample: -bugcomp flag1+flag2+flag3...\n" );
 
 	// HACKHACK: pretty output in dedicated
 #if XASH_MESSAGEBOX != MSGBOX_STDERR
@@ -516,7 +516,7 @@ static double Host_CalcFPS( void )
 		// ignore it, so never let the game run completely unlimited
 		fps = gl_vsync.value ? MAX_FPS_HARD : host_maxfps.value;
 	}
-	else if( !SV_Active() && CL_Protocol() == PROTO_GOLDSRC && cls.state != ca_disconnected && cls.state < ca_validate )
+	else if( !SV_Active() && COM_IsGoldSrcProtocol( CL_Protocol( )) && cls.state != ca_disconnected && cls.state < ca_validate )
 	{
 		return 31.0;
 	}
@@ -697,17 +697,20 @@ void GAME_EXPORT Host_Error( const char *error, ... )
 
 	CL_WriteMessageHistory (); // before Q_error call
 
-	if( host.framecount < 3 )
+	if( host.status == HOST_ERR_FATAL )
+		Sys_Error( "%s: %s", __func__, hosterror1 );
+
+	if( host.shutdown_issued )
 	{
-		Sys_Error( "%sInit: %s", __func__, hosterror1 );
-		return;
+		Con_Printf( S_RED "%s" S_DEFAULT ": %s", __func__, hosterror1 );
+		Sys_QuitImmediately( "an error occurred during shutdown" );
 	}
 
+	if( host.framecount < 3 )
+		Sys_Error( "%sInit: %s", __func__, hosterror1 );
+
 	if( host.framecount == host.errorframe )
-	{
 		Sys_Error( "%sMulti: %s", __func__, hosterror2 );
-		return;
-	}
 
 	Con_Printf( S_RED "%s" S_DEFAULT ": %s", __func__, hosterror1 );
 	if( host_developer.value )
@@ -717,15 +720,10 @@ void GAME_EXPORT Host_Error( const char *error, ... )
 	}
 	else Platform_MessageBox( "Host Error", hosterror1, true );
 
-	// host is shutting down. don't invoke infinite loop
-	if( host.status == HOST_SHUTDOWN || host.status == HOST_ERR_FATAL )
-		return;
-
 	if( recursive )
 	{
 		Con_Printf( S_RED "%sRecursive" S_DEFAULT ": %s", __func__, hosterror2 );
 		Sys_Error( "%s", hosterror1 );
-		return;
 	}
 
 	recursive = true;

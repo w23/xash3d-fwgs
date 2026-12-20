@@ -47,9 +47,10 @@ char *GAME_EXPORT Q_memfgets( byte *data, int data_len, int *data_offset, char *
 
 void Q_strnlwr( const char *in, char *out, size_t size_out )
 {
-	size_t len = Q_strncpy( out, in, size_out );
+	if( !Q_strncpy( out, in, size_out ))
+		return;
 
-	for( size_t i = 0; i < len; i++ )
+	for( size_t i = 0; out[i]; i++ )
 		out[i] = Q_tolower( out[i] );
 }
 
@@ -274,8 +275,11 @@ const byte *Q_memmem( const byte *haystack, size_t haystacklen, const byte *need
 {
 	const byte *i;
 
+	if( !needlelen )
+		return haystack;
+
 	// quickly find first matching symbol
-	while( haystacklen && ( i = memchr( haystack, needle[0], haystacklen )))
+	while( haystacklen >= needlelen && ( i = memchr( haystack, needle[0], haystacklen - needlelen + 1 )))
 	{
 		if( !memcmp( i, needle, needlelen ))
 			return i;
