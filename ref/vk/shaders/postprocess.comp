@@ -28,7 +28,7 @@ vec3 readVolume(ivec2 pixel) {
         return vec3(0);
     }
     ivec2 size = volumeResolution();
-    vec2 p = (vec2(pixel) + 0.5) / float(ubo.ubo.volumetric_divisor) - 0.5;
+    vec2 p = (vec2(pixel) + 0.5 - volumeSampleOffset()) / float(ubo.ubo.volumetric_divisor);
     ivec2 base = ivec2(floor(p));
     vec2 f = fract(p);
     vec4 guide = imageLoad(volume_guide, pixel);

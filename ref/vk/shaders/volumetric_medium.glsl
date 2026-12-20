@@ -77,6 +77,12 @@ ivec2 volumeResolution() {
     return (ubo.ubo.res + divisor - 1) / divisor;
 }
 
+// Volume samples now coincide with full-resolution primary pixel centres.
+// For divisor 2 this is 1.5, rather than the old independent ray at 1.0.
+float volumeSampleOffset() {
+    return float(ubo.ubo.volumetric_divisor / 2u) + 0.5;
+}
+
 bool volumeEnabled() {
     return ubo.ubo.water_volumetric != 0u || ubo.ubo.fog_volume_count != 0u;
 }

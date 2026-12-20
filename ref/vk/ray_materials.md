@@ -244,17 +244,24 @@ arbitrary nested media and exact wave caustics are outside this pass.
 | `rt_volumetric_history` | 0.85 | Maximum temporal history weight, 0..0.95; 0 disables accumulation |
 | `rt_water_volume_cone` | 6 | Underwater sunlight cone half angle, 0..30 degrees |
 
-The ray budget is approximately active reduced pixels x intersected intervals x
-steps x light samples. A selected underwater solar sample may require a boundary
-query and an air visibility query. Lower resolution does not make exhaustive
-shadowing of many lights free. Start at divisor 3 / 16 steps / 1 light sample and
-profile the `volumetric_trace`, `volumetric_temporal`, and `volumetric_spatial`
-GPU scopes. Increase steps or light samples for noise; use divisor 2 when shafts
+The volume-lighting ray budget is approximately active reduced pixels x
+intersected intervals x steps x light samples. A selected underwater solar sample
+may require a boundary query and an air visibility query. Lower resolution does
+not make exhaustive shadowing of many lights free. Start at divisor 3 / 16 steps /
+1 light sample and profile `primary_rays_fast`, `volumetric_temporal`, and
+`volumetric_spatial`. Volume integration now runs inside `primary_rays_fast`; there is
+no separate `volumetric_trace` dispatch. Increase steps or light samples for noise; use divisor 2 when shafts
 or medium boundaries need more spatial detail. Scattering stops at the configured
 view distance, while analytic camera-path extinction still covers the full path.
 
-The reduced pass reuses the camera's optical path, including transparency,
-refraction, Fresnel weights and decals. Temporal reprojection uses a world-space
+Primary workgroups are interleaved by the volume divisor: an 8x8 group visits
+every second or third screen pixel, and all phase groups together fill the full
+G-buffer. One phase integrates volume lighting into the reduced buffers, using
+the same intersections, refraction, Fresnel weights and decals as the primary
+ray. Interior workgroups either all integrate volumes or all skip integration.
+Partial edge cells still have exactly one valid volume sample. Divisor 2 now
+uses full-resolution pixel centres, and reconstruction accounts for this offset.
+Temporal reprojection uses a world-space
 medium anchor, validates depth and optical-path signatures, and clamps history to
 the current neighbourhood. A short spatial filter and depth/medium-aware upsample
 run before HDR exposure and bloom. `rt_disable_reprojection 1` disables volumetric
@@ -267,6 +274,26 @@ Very thin/disoccluded features can temporarily lose scattering if no reduced
 sample has the same optical path; the upsample rejects those taps instead of
 leaking fog through foreground geometry. Reflection branches retain their existing
 cached shading; this pass integrates the camera's continuing transmission path.
+
+Primary uses one loop over closest hits for all material types. Each iteration
+issues one query containing opaque, alpha-tested, MIX/ADD/GLOW and refractive
+geometry. An immediate opaque hit fills the G-buffer after just one primary
+query; transparent hits continue the chain. There is no inner legacy-layer
+traversal. Its cached-reflection rays also follow a closest-hit chain. Legacy hits
+fetch only UV, vertex colour and base colour; they do not evaluate the PBR hit
+shader. Accumulation needs no hit array or sort. Up to 64 legacy layers per
+primary path are processed, with a separate limit of 32 physical transparent
+surfaces; exhausting the legacy budget still resolves the physical background.
+Media are integrated between consecutive hits, before applying surface opacity,
+without re-integrating intervals already consumed by particles. Layers on the
+initial camera segment retain sRGB legacy composition;
+those behind glass/water contribute to the linear transmitted path. The old
+16-unit behind-surface soft-particle overshoot is disabled. Check particle
+intersections when comparing images.
+The original `ray_primary.comp`, `primary_path.glsl` and `volumetric_trace.comp`
+keep their original names. Their `primary_ray` and `volumetric_trace` dispatches
+are commented out in `rt.json`. The active pass is `primary_rays_fast`, using
+`primary_rays_fast.comp` and `primary_path_fast.glsl`.
 
 This follows UE5's separation of medium density/albedo/phase from light injection,
 visibility, and temporal filtering, but integrates along reduced camera rays rather

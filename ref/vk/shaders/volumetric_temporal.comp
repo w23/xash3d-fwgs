@@ -41,7 +41,8 @@ void main() {
     vec4 clip = ubo.ubo.prev_proj * ubo.ubo.prev_view * vec4(anchor.xyz, 1.0);
 
     if (temporal && clip.w > 0.0) {
-        vec2 projected = (clip.xy / clip.w * 0.5 + 0.5) * vec2(ubo.ubo.res) / float(ubo.ubo.volumetric_divisor) - 0.5;
+        vec2 projected = ((clip.xy / clip.w * 0.5 + 0.5) * vec2(ubo.ubo.res) - volumeSampleOffset()) /
+                         float(ubo.ubo.volumetric_divisor);
         ivec2 base = ivec2(floor(projected));
         vec2 subpixel = fract(projected);
         vec4 history = vec4(0);
