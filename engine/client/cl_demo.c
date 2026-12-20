@@ -40,7 +40,7 @@ GNU General Public License for more details.
 #define IDEMOHEADER		(('M'<<24)+('E'<<16)+('D'<<8)+'I') // little-endian "IDEM"
 #define DEMO_PROTOCOL	3
 
-#define PROTOCOL_GOLDSRC_VERSION_DEMO (PROTOCOL_GOLDSRC_VERSION | (BIT( 7 ))) // should be 48, only to differentiate it from PROTOCOL_LEGACY_VERSION
+#define PROTOCOL_GOLDSRC_STEAM_VERSION_DEMO (PROTOCOL_GOLDSRC_STEAM_VERSION | (BIT( 7 ))) // should be 48, only to differentiate it from PROTOCOL_LEGACY_VERSION
 
 const char *demo_cmd[dem_lastcmd+1] =
 {
@@ -113,17 +113,10 @@ static qboolean CL_NextDemo( void );
 
 static int CL_GetDemoNetProtocol( connprotocol_t proto )
 {
-	switch( proto )
-	{
-	case PROTO_CURRENT:
-		return PROTOCOL_VERSION;
-	case PROTO_QUAKE:
-		return PROTOCOL_VERSION_QUAKE;
-	case PROTO_GOLDSRC:
-		return PROTOCOL_GOLDSRC_VERSION_DEMO;
-	}
+	if( proto == PROTO_GOLDSRC_STEAM )
+		return PROTOCOL_GOLDSRC_STEAM_VERSION_DEMO;
 
-	return PROTOCOL_VERSION;
+	return CL_GetProtocolVersion( proto );
 }
 
 static connprotocol_t CL_GetProtocolFromDemo( int net_protocol )
@@ -134,8 +127,12 @@ static connprotocol_t CL_GetProtocolFromDemo( int net_protocol )
 		return PROTO_CURRENT;
 	case PROTOCOL_VERSION_QUAKE:
 		return PROTO_QUAKE;
-	case PROTOCOL_GOLDSRC_VERSION_DEMO:
-		return PROTO_GOLDSRC;
+	case PROTOCOL_GOLDSRC_STEAM_VERSION_DEMO:
+		return PROTO_GOLDSRC_STEAM;
+	case PROTOCOL_GOLDSRC_WON46_VERSION:
+		return PROTO_GOLDSRC_WON46;
+	case PROTOCOL_GOLDSRC_WON45_VERSION:
+		return PROTO_GOLDSRC_WON45;
 	}
 
 	return PROTO_CURRENT;
@@ -245,7 +242,6 @@ Writes the demo command header and time-delta
 */
 static void CL_WriteDemoCmdHeader( byte cmd, file_t *file )
 {
-	Assert( cmd >= 1 && cmd <= dem_lastcmd );
 	if( !file ) return;
 
 	// command
@@ -316,8 +312,6 @@ so that we can play the demo correctly.
 */
 static void CL_WriteDemoSequence( file_t *file )
 {
-	Assert( file != NULL );
-
 	FS_Write( file, &cls.netchan.incoming_sequence, sizeof( int ));
 	FS_Write( file, &cls.netchan.incoming_acknowledged, sizeof( int ));
 	FS_Write( file, &cls.netchan.incoming_reliable_acknowledged, sizeof( int ));
@@ -784,9 +778,6 @@ static qboolean CL_DemoMoveToNextSection( void )
 static qboolean CL_ReadRawNetworkData( byte *buffer, size_t *length )
 {
 	int	msglen = 0;
-
-	Assert( buffer != NULL );
-	Assert( length != NULL );
 
 	*length = 0; // assume we fail
 	FS_Read( cls.demofile, &msglen, sizeof( int ));
@@ -1290,13 +1281,13 @@ Called when a demo finishes
 */
 static qboolean CL_NextDemo( void )
 {
-	char	str[MAX_QPATH];
+	char	str[MAX_STRING];
 
 	if( cls.demonum == -1 )
 		return false; // don't play demos
 	S_StopAllSounds( true );
 
-	if( !cls.demos[cls.demonum][0] || cls.demonum == MAX_DEMOS )
+	if( cls.demonum == MAX_DEMOS || !cls.demos[cls.demonum][0] )
 	{
 		cls.demonum = 0;
 		if( !cls.demos[cls.demonum][0] )
@@ -1307,7 +1298,7 @@ static qboolean CL_NextDemo( void )
 		}
 	}
 
-	Q_snprintf( str, MAX_STRING, "playdemo %s\n", cls.demos[cls.demonum] );
+	Q_snprintf( str, sizeof( str ), "playdemo \"%s\"\n", cls.demos[cls.demonum] );
 	Cbuf_InsertText( str );
 	cls.demonum++;
 
@@ -1460,10 +1451,12 @@ static qboolean CL_ParseDemoHeader( const char *callee, const char *filename, fi
 		return false;
 	}
 
-	if( hdr->net_protocol != PROTOCOL_VERSION && hdr->net_protocol != PROTOCOL_GOLDSRC_VERSION_DEMO )
+	if( hdr->net_protocol != PROTOCOL_VERSION
+		&& hdr->net_protocol != PROTOCOL_GOLDSRC_STEAM_VERSION_DEMO
+		&& hdr->net_protocol != PROTOCOL_GOLDSRC_WON46_VERSION
+		&& hdr->net_protocol != PROTOCOL_GOLDSRC_WON45_VERSION )
 	{
-		Con_Printf( S_ERROR "%s: net protocol outdated (%i should be %i or %i)\n",
-			callee, hdr->net_protocol, PROTOCOL_VERSION, PROTOCOL_GOLDSRC_VERSION );
+		Con_Printf( S_ERROR "%s: net protocol outdated (%i should be %i, %i, %i or %i)\n", callee, hdr->net_protocol, PROTOCOL_VERSION, PROTOCOL_GOLDSRC_STEAM_VERSION, PROTOCOL_GOLDSRC_WON46_VERSION, PROTOCOL_GOLDSRC_WON45_VERSION );
 		return false;
 	}
 

@@ -678,9 +678,7 @@ return soundname from index
 */
 static const char *CL_SoundFromIndex( int index )
 {
-	// make sure what we in-bounds
-	index = bound( 0, index, MAX_SOUNDS );
-	int hSound = cl.sound_index[index];
+	int hSound = CL_SoundHandle( index );
 
 	if( !hSound )
 	{
@@ -1001,8 +999,6 @@ void CL_ClearWorld( void )
 
 void CL_InitEdicts( int maxclients )
 {
-	Assert( clgame.entities == NULL );
-
 	if( !clgame.mempool ) return; // Host_Error without client
 #if XASH_LOW_MEMORY != 2
 	CL_UPDATE_BACKUP = ( maxclients <= 1 ) ? SINGLEPLAYER_BACKUP : MULTIPLAYER_BACKUP;
@@ -1202,8 +1198,6 @@ upload sprite frames
 static qboolean CL_LoadHudSprite( const char *szSpriteName, model_t *m_pSprite, uint type, uint texFlags )
 {
 	qboolean	loaded;
-
-	Assert( m_pSprite != NULL );
 
 	Q_strncpy( m_pSprite->name, szSpriteName, sizeof( m_pSprite->name ));
 
@@ -1896,9 +1890,7 @@ pfnPlaySoundByIndex
 */
 static void GAME_EXPORT pfnPlaySoundByIndex( int iSound, float volume )
 {
-	// make sure what we in-bounds
-	iSound = bound( 0, iSound, MAX_SOUNDS );
-	int hSound = cl.sound_index[iSound];
+	int hSound = CL_SoundHandle( iSound );
 	if( !hSound ) return;
 
 	S_StartSound( NULL, cl.viewentity, CHAN_ITEM, hSound, volume, ATTN_NORM, PITCH_NORM, SND_STOP_LOOPING );
@@ -3351,7 +3343,8 @@ static void GAME_EXPORT NetAPI_Status( net_status_t *status )
 	qboolean	connected = false;
 	int	packet_loss = 0;
 
-	Assert( status != NULL );
+	if( !status )
+		return;
 
 	if( cls.state > ca_disconnected && cls.state != ca_cinematic )
 		connected = true;
@@ -4048,7 +4041,7 @@ qboolean CL_LoadProgs( const char *name )
 	// NOTE: important stuff!
 	// vgui must startup BEFORE loading client.dll to avoid get error ERROR_NOACESS during LoadLibrary
 	if( !try_internal_vgui_support && VGui_LoadProgs( NULL ))
-		VGui_Startup( refState.width, refState.height );
+		VGui_Startup( NULL, refState.width, refState.height );
 	else
 		try_internal_vgui_support = true; // we failed to load vgui_support, but let's probe client.dll for support anyway
 
@@ -4070,7 +4063,7 @@ qboolean CL_LoadProgs( const char *name )
 
 	// delayed vgui initialization for internal support
 	if( try_internal_vgui_support && VGui_LoadProgs( clgame.hInstance ))
-		VGui_Startup( refState.width, refState.height );
+		VGui_Startup( NULL, refState.width, refState.height );
 
 	// clear exports
 	ClearExports( cdll_exports, ARRAYSIZE( cdll_exports ));
@@ -4144,6 +4137,9 @@ qboolean CL_LoadProgs( const char *name )
 		clgame.hInstance = NULL;
 		return false;
 	}
+
+	// let the support library know about the client library
+	VGui_Startup( clgame.hInstance, refState.width, refState.height );
 
 	Cvar_FullSet( "host_clientloaded", "1", FCVAR_READ_ONLY );
 

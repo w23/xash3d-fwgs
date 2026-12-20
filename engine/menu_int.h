@@ -21,6 +21,7 @@ GNU General Public License for more details.
 #include "wrect.h"
 #include "ref_device.h"
 #include "net_api.h"
+#include "triangleapi.h"
 
 // a macro for mainui_cpp, indicating that mainui should be compiled for
 // Xash3D 1.0 interface
@@ -237,6 +238,19 @@ typedef struct ui_extendedfuncs_s {
 	// engine tries to keep this rect visible, when the on-screen keyboard covers the screen
 	// must be called before pfnEnableTextInput( true ), empty rect means the whole screen
 	void (*pfnSetTextInputRect)( int x, int y, int w, int h );
+
+	// asks the engine to open the system keyboard with this text, on platforms that have one,
+	// on the next pfnEnableTextInput( true ), even if text input is enabled already
+	// it's used when user activates the text field, for example with gamepad
+	void (*pfnSetTextInputBuffer)( const char *text );
+
+	// binds the picture as pTriAPI texture, must be called after pTriAPI->RenderMode
+	// returns 0 if hPic is invalid
+	int (*pfnPIC_Bind)( HIMAGE hPic );
+
+	// vertices are in screen pixels, not clipped by PIC_EnableScissor
+	// overrides the color set by PIC_Set
+	struct triangleapi_s *pTriAPI;
 } ui_extendedfuncs_t;
 
 // deprecated export from old engine

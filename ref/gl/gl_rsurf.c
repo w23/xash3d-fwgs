@@ -235,6 +235,9 @@ static void SubdividePolygon_r( model_t *loadmodel, msurface_t *warpface, int nu
 		v = verts;
 		for( j = 0; j < numverts; j++, v += 3 )
 		{
+			if( f > SUBDIVIDE_SIZE - 4 || b > SUBDIVIDE_SIZE - 4 )
+				gEngfuncs.Host_Error( "%s: too many vertexes on face ( %i )\n", __func__, Q_max( f, b ));
+
 			if( dist[j] >= 0 )
 			{
 				VectorCopy( v, front[f] );
@@ -362,6 +365,9 @@ void GL_SubdivideSurface( model_t *loadmodel, msurface_t *fa )
 {
 	vec3_t	verts[SUBDIVIDE_SIZE];
 
+	if( fa->numedges > ( SUBDIVIDE_SIZE - 4 ))
+		gEngfuncs.Host_Error( "%s: too many vertexes on face ( %i )\n", __func__, fa->numedges );
+
 	// convert edges back to a normal polygon
 	for( int i = 0; i < fa->numedges; i++ )
 		R_GetEdgePosition( loadmodel, fa, i, verts[i] );
@@ -389,7 +395,6 @@ static int GL_BuildPolygonFromSurface( model_t *mod, msurface_t *fa )
 	{
 		gl_texture_t *glt = R_GetTexture( fa->texinfo->texture->gl_texturenum );
 		texture_t *tex = fa->texinfo->texture;
-		Assert( glt != NULL && tex != NULL );
 
 		// update conveyor widths for keep properly speed of scrolling
 		glt->srcWidth = tex->width;
@@ -422,7 +427,7 @@ static int GL_BuildPolygonFromSurface( model_t *mod, msurface_t *fa )
 	// remove co-linear points - Ed
 	if( !gl_keeptjunctions.value && !FBitSet( fa->flags, SURF_UNDERWATER ))
 	{
-		for( int i = 0; i < lnumverts; i++ )
+		for( int i = 0; i < lnumverts && lnumverts > 3; i++ )
 		{
 			vec3_t	v1, v2;
 
@@ -1346,6 +1351,8 @@ static void R_RenderDetails( int passes )
 		pglEnable( GL_POLYGON_OFFSET_FILL );
 	}
 
+	qboolean equal = passes == 3;
+
 	for( int i = draw_details.first; i <= draw_details.last; i++ )
 	{
 		mextrasurf_t *es = detail_surfaces[i];
@@ -1358,6 +1365,25 @@ static void R_RenderDetails( int passes )
 		{
 			msurface_t *fa = p->surf;
 			gl_texture_t *glt = R_GetTexture( fa->texinfo->texture->gl_texturenum ); // get texture scale
+
+			// transparent surfaces aren't in VBO, match their depth exactly to keep alpha tested holes untouched
+			if( passes != 3 && equal != !!FBitSet( fa->flags, SURF_TRANSPARENT ))
+			{
+				equal = !equal;
+
+				if( equal )
+				{
+					pglDepthFunc( GL_EQUAL );
+					if( !glState.num_polyoffsets )
+						pglDisable( GL_POLYGON_OFFSET_FILL );
+				}
+				else
+				{
+					pglDepthFunc( GL_LEQUAL );
+					pglEnable( GL_POLYGON_OFFSET_FILL );
+				}
+			}
+
 			DrawGLPoly( fa->polys, glt->xscale, glt->yscale );
 		}
 
@@ -1615,12 +1641,12 @@ void R_DrawAlphaTextureChains( void )
 	pglEnable( GL_ALPHA_TEST );
 	pglAlphaFunc( GL_GREATER, 0.25f );
 
-	GL_SetupFogColorForSurfaces();
-
 	// restore worldmodel
 	RI.currententity = CL_GetEntityByIndex( 0 );
 	RI.currentmodel = RI.currententity->model;
 	RI.currententity->curstate.rendermode = kRenderTransAlpha;
+
+	GL_SetupFogColorForSurfaces();
 
 	for( int i = draw_alpha_surfaces.first; i <= draw_alpha_surfaces.last; i++ )
 	{
@@ -2286,8 +2312,6 @@ void R_GenerateVBO( void )
 					pglBindBufferARB( GL_ARRAY_BUFFER_ARB, vbo->glindex );
 					pglBufferDataARB( GL_ARRAY_BUFFER_ARB, vbo->array_len * sizeof( vbovertex_t ), vbo->array, GL_STATIC_DRAW_ARB );
 
-					Assert( len == vbo->array_len );
-
 					vbo = vbo->next;
 					vbotex = vbotex->next;
 					vbotex->indexarray = Mem_Calloc( vbos.mempool, sizeof( *vbotex->indexarray ) * 6 *  vbotex->len );
@@ -2325,7 +2349,6 @@ void R_GenerateVBO( void )
 			}
 		}
 	}
-	Assert( len == vbo->array_len );
 
 	// upload last array
 	pglGenBuffersARB( 1, &vbo->glindex );
@@ -3287,7 +3310,7 @@ void R_DrawVBO( qboolean drawlightmap, qboolean drawtextures )
 
 	R_SetupVBOArrayStatic( vbo, drawlightmap, drawtextures );
 	mtst.skiptexture = !drawtextures;
-	mtst.tmu_dt = glConfig.max_texture_units > 2 && r_vbo_detail.value == 2 ? XASH_TEXTURE2 : -1;
+	mtst.tmu_dt = glConfig.max_texture_units > 2 && glConfig.max_texture_coords > 2 && r_vbo_detail.value == 2 ? XASH_TEXTURE2 : -1;
 
 	// setup limits
 	if( vbos.minlightmap > vbos.minarraysplit_lm )
@@ -3317,7 +3340,6 @@ void R_DrawVBO( qboolean drawlightmap, qboolean drawtextures )
 			if( !vbotex->vboarray )
 				continue;
 
-			// Assert( vbotex->vboarray == vbo );
 			if( vbotex->vboarray != vbo )
 				continue;
 
@@ -3376,7 +3398,6 @@ void R_DrawVBO( qboolean drawlightmap, qboolean drawtextures )
 			vbos.decaldata->lm[k] = NULL;
 	}
 
-	// Assert( !vbo->next );
 	R_ClearVBOState( drawlightmap, drawtextures );
 
 	mtst.details_enabled = false;
@@ -3420,9 +3441,15 @@ qboolean R_AddSurfToVBO( msurface_t *surf, qboolean buildlightmap )
 		// fullbright textures are rare, no sense to build VBO for them
 		R_RenderFullbrightForSurface( surf, surf->texinfo->texture );
 
-		// draw details in regular way
-		if( r_vbo_detail.value )
-			R_RenderDetailsForSurface( surf, surf->texinfo->texture );
+		texture_t *t = R_TextureAnim( WORLDMODEL->textures[texturenum] );
+		// mode 1 needs lightmaps; mode 2 needs a third texture unit
+		qboolean vbo_detail_pass = t->dt_texturenum &&
+			(( r_vbo_detail.value == 1 && buildlightmap ) ||
+			( r_vbo_detail.value == 2 && glConfig.max_texture_units > 2 && glConfig.max_texture_coords > 2 ));
+
+		// keep the regular pass when VBO cannot draw the detail texture
+		if( !vbo_detail_pass )
+			R_RenderDetailsForSurface( surf, t );
 	}
 
 	if( buildlightmap && R_CheckLightMap( surf ))

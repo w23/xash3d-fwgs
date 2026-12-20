@@ -65,7 +65,7 @@ void COM_ClearCustomizationList( customization_t *pHead, qboolean bCleanDecals )
 #if !XASH_DEDICATED
 			if( pCurrent->resource.type == t_decal )
 			{
-				if( bCleanDecals && CL_Active( ))
+				if( bCleanDecals && CL_Active( ) && pCurrent->nUserData1 )
 					ref.dllFuncs.R_DecalRemoveAll( pCurrent->nUserData1 );
 			}
 #endif
@@ -94,7 +94,11 @@ qboolean COM_CreateCustomization( customization_t *pListHead, resource_t *pResou
 
 	if( FBitSet( flags, FCUST_FROMHPAK ))
 	{
-		if( !HPAK_GetDataPointer( hpk_custom_file.string, pResource, (byte **)&pCust->pBuffer, NULL ))
+		int checksize = 0;
+
+		if( !HPAK_GetDataPointer( hpk_custom_file.string, pResource, (byte **)&pCust->pBuffer, &checksize ))
+			bError = true;
+		else if( checksize != pCust->resource.nDownloadSize )
 			bError = true;
 	}
 	else

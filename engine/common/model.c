@@ -351,7 +351,7 @@ static model_t *Mod_LoadModel( model_t *mod, qboolean crash )
 		Mod_LoadSpriteModel( mod, buf, length, &loaded );
 		break;
 	case LittleLong( IDALIASHEADER ):
-		Mod_LoadAliasModel( mod, buf, &loaded );
+		Mod_LoadAliasModel( mod, buf, length, &loaded );
 		break;
 	case LittleLong( Q1BSP_VERSION ):
 	case LittleLong( HLBSP_VERSION ):
@@ -501,13 +501,19 @@ model_t *Mod_LoadWorld( const char *name, qboolean preload )
 	// free sequence files on studiomodels
 	Mod_PurgeStudioCache();
 
+	model_t *pworld = Mod_FindName( name, false );
+
+	// FIXME: probably shouldn't be handled as an error
+	if( pworld != mod_known )
+	{
+		Host_Error( "%s: %s is already loaded as a regular model\n", __func__, name );
+		return NULL;
+	}
+
 	// load the newmap
 	world.loading = true;
-	model_t *pworld = Mod_FindName( name, false );
 	if( preload ) Mod_LoadModel( pworld, true );
 	world.loading = false;
-
-	ASSERT( pworld == mod_known );
 
 	return pworld;
 }
@@ -584,19 +590,33 @@ void GAME_EXPORT Mod_LoadCacheFile( const char *filename, cache_user_t *cu )
 	char	modname[MAX_QPATH];
 	fs_offset_t	size;
 
-	Assert( cu != NULL );
-
-	if( COM_StringEmptyOrNULL( filename ))
+	if( !cu || COM_StringEmptyOrNULL( filename ))
 		return;
+
+	if( cu->data )
+	{
+		Host_Error( "%s: already allocated\n", __func__ );
+		return;
+	}
 
 	Q_strncpy( modname, filename, sizeof( modname ));
 	COM_FixSlashes( modname );
 
 	byte *buf = FS_LoadFile( modname, &size, false );
-	if( !buf || !size ) Host_Error( "LoadCacheFile: ^1can't load %s^7\n", filename );
-	cu->data = Mem_Malloc( com_studiocache, size );
+	if( !buf || !size )
+	{
+		Host_Error( "%s: ^1can't load %s^7\n", __func__, filename );
+		return;
+	}
+
+	// R_StudioGetAnim reads the sequence group header and bounds animindex by its length
+	cu->data = Mem_Calloc( com_studiocache, Q_max( size, (fs_offset_t)sizeof( studioseqhdr_t )));
 	memcpy( cu->data, buf, size );
 	Mem_Free( buf );
+
+	studioseqhdr_t *pseqhdr = cu->data;
+	if( LittleLong( IDSEQGRPHEADER ) == *(uint *)pseqhdr )
+		pseqhdr->length = size;
 
 	// this handles when studio model renderer tries to load sequence files on it's own
 	// which is what they always do in HLSDK

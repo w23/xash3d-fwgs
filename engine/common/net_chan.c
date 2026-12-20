@@ -195,8 +195,6 @@ void Netchan_ReportFlow( netchan_t *chan )
 	if( CL_IsPlaybackDemo( ))
 		return;
 
-	Assert( chan != NULL );
-
 	Q_strncpy( incoming, Q_pretifymem((float)chan->flow[FLOW_INCOMING].totalbytes, 3 ), sizeof( incoming ));
 	Q_strncpy( outgoing, Q_pretifymem((float)chan->flow[FLOW_OUTGOING].totalbytes, 3 ), sizeof( outgoing ));
 
@@ -491,7 +489,8 @@ Netchan_AllocFragbuf
 */
 static fragbuf_t *Netchan_AllocFragbuf( int fragment_size )
 {
-	fragbuf_t *buf = (fragbuf_t *)Mem_Calloc( net_mempool, sizeof( fragbuf_t ) + fragment_size );
+	// bit writer works in whole dwords
+	fragbuf_t *buf = (fragbuf_t *)Mem_Calloc( net_mempool, sizeof( fragbuf_t ) + PAD_NUMBER( fragment_size, 4 ));
 	MSG_Init( &buf->frag_message, "Frag Message", buf->frag_message_buf, fragment_size );
 
 	return buf;
@@ -745,7 +744,7 @@ Netchan_FindBufferById
 
 ==============================
 */
-static fragbuf_t *Netchan_FindBufferById( fragbuf_t **pplist, int id, qboolean allocate )
+static fragbuf_t *Netchan_FindBufferById( fragbuf_t **pplist, int id, int size )
 {
 	fragbuf_t	*list = *pplist;
 	int		count = 0;
@@ -759,9 +758,6 @@ static fragbuf_t *Netchan_FindBufferById( fragbuf_t **pplist, int id, qboolean a
 		list = list->next;
 	}
 
-	if( !allocate )
-		return NULL;
-
 	if( count >= MAX_NETCHAN_FRAGBUFS_PER_STREAM )
 	{
 		Con_DPrintf( S_ERROR "%s: too many pending fragments (%d), dropping new fragid %d\n", __func__, count, id );
@@ -769,7 +765,7 @@ static fragbuf_t *Netchan_FindBufferById( fragbuf_t **pplist, int id, qboolean a
 	}
 
 	// create new entry
-	fragbuf_t *pnewbuf = Netchan_AllocFragbuf( NET_MAX_FRAGMENT );
+	fragbuf_t *pnewbuf = Netchan_AllocFragbuf( size );
 	pnewbuf->bufferid = id;
 	Netchan_AddBufferToList( pplist, pnewbuf );
 
@@ -830,7 +826,7 @@ void Netchan_CreateFileFragmentsFromBuffer( netchan_t *chan, const char *filenam
 
 	int chunksize = chan->pfnBlockSize( chan->client, FRAGSIZE_FRAG );
 
-	if( chan->gs_netchan )
+	if( chan->gs_netchan && chan->use_bz2 )
 	{
 #if !XASH_DEDICATED
 		uint uCompressedSize = size + 600;
@@ -847,7 +843,7 @@ void Netchan_CreateFileFragmentsFromBuffer( netchan_t *chan, const char *filenam
 		Host_Error( "%s: BZ2 compression is not supported for server\n", __func__ );
 #endif
 	}
-	else
+	else if( !chan->gs_netchan )
 	{
 		uint uCompressedSize = 0;
 		byte *pbOut = LZSS_Compress( pbuf, size, &uCompressedSize );
@@ -882,7 +878,7 @@ void Netchan_CreateFileFragmentsFromBuffer( netchan_t *chan, const char *filenam
 			MSG_WriteString( &buf->frag_message, filename );
 
 			// write compressor name and uncompressed size
-			if( chan->gs_netchan )
+			if( chan->gs_netchan && chan->use_bz2 )
 			{
 				MSG_WriteString( &buf->frag_message, compressor );
 				MSG_WriteLong( &buf->frag_message, originalSize );
@@ -958,11 +954,18 @@ int Netchan_CreateFileFragments( netchan_t *chan, const char *filename )
 	fs_offset_t originalSize = filesize;
 	int chunksize = chan->pfnBlockSize( chan->client, FRAGSIZE_FRAG );
 
-	Q_snprintf( compressedfilename, sizeof( compressedfilename ), "%s.ztmp", filename );
-	int compressedFileTime = FS_FileTime( compressedfilename, false );
-	int fileTime = FS_FileTime( filename, false );
+	qboolean try_compress = !chan->gs_netchan || chan->use_bz2;
+	int compressedFileTime = -1;
+	int fileTime = 0;
 
-	if( compressedFileTime >= fileTime )
+	if( try_compress )
+	{
+		Q_snprintf( compressedfilename, sizeof( compressedfilename ), "%s.ztmp", filename );
+		compressedFileTime = FS_FileTime( compressedfilename, false );
+		fileTime = FS_FileTime( filename, false );
+	}
+
+	if( try_compress && compressedFileTime >= fileTime )
 	{
 		// if compressed file already created and newer than source
 		fs_offset_t compressedSize = FS_FileSize( compressedfilename, false );
@@ -972,7 +975,7 @@ int Netchan_CreateFileFragments( netchan_t *chan, const char *filename )
 			filesize = compressedSize;
 		}
 	}
-	else
+	else if( try_compress )
 	{
 		uncompressed = FS_LoadFile( filename, &filesize, false );
 		if( chan->gs_netchan )
@@ -1009,9 +1012,9 @@ int Netchan_CreateFileFragments( netchan_t *chan, const char *filename )
 		Mem_Free( uncompressed );
 	}
 
-	// filename string + null terminator; for gs_netchan also compressor string + null + uint32 original size
+	// filename string + null terminator, for gs_netchan with bz2 also compressor string + null + uint32 original size
 	int header_size = Q_strlen( filename ) + 1;
-	if( chan->gs_netchan )
+	if( chan->gs_netchan && chan->use_bz2 )
 		header_size += Q_strlen( compressor ) + 1 + 4;
 
 	if( unlikely( chunksize < 0 || chunksize < header_size + 1 ))
@@ -1043,7 +1046,7 @@ int Netchan_CreateFileFragments( netchan_t *chan, const char *filename )
 			MSG_WriteString( &buf->frag_message, filename );
 
 			// write compressor name and uncompressed size
-			if( chan->gs_netchan )
+			if( chan->gs_netchan && chan->use_bz2 )
 			{
 				MSG_WriteString( &buf->frag_message, compressor );
 				MSG_WriteLong( &buf->frag_message, (uint)originalSize );
@@ -1154,7 +1157,7 @@ qboolean Netchan_CopyNormalFragments( netchan_t *chan, sizebuf_t *msg, size_t *l
 	{
 #if !XASH_DEDICATED
 		byte buf[0x10000];
-		uint uDecompressedLen = sizeof( buf );
+		uint uDecompressedLen = Q_min( sizeof( buf ), MSG_GetMaxBytes( msg ));
 		int bz2_err = BZ2_bzBuffToBuffDecompress( buf, &uDecompressedLen, MSG_GetData( msg ) + 4, size - 4, 1, 0 );
 
 		if( bz2_err != BZ_OK )
@@ -1221,7 +1224,7 @@ qboolean Netchan_CopyFileFragments( netchan_t *chan, sizebuf_t *msg )
 
 	Q_strncpy( filename, MSG_ReadString( msg ), sizeof( filename ));
 	compressor[0] = 0;
-	if( chan->gs_netchan )
+	if( chan->gs_netchan && chan->use_bz2 )
 	{
 		Q_strncpy( compressor, MSG_ReadString( msg ), sizeof( compressor ));
 		uncompressedSize = MSG_ReadLong( msg );
@@ -1243,6 +1246,12 @@ qboolean Netchan_CopyFileFragments( netchan_t *chan, sizebuf_t *msg )
 	else if( COM_CheckNastyPath( filename ) || !COM_IsSafeFileToDownload( filename ))
 	{
 		Con_Printf( S_ERROR "file fragment received with bad path, ignoring\n" );
+		Netchan_FlushIncoming( chan, FRAG_FILE_STREAM );
+		return false;
+	}
+	else if( filename[0] != '!' && ( chan->sock != NS_CLIENT || !CL_IsFileRequested( filename )))
+	{
+		Con_Printf( S_ERROR "file fragment received for unrequested file %s, ignoring\n", filename );
 		Netchan_FlushIncoming( chan, FRAG_FILE_STREAM );
 		return false;
 	}
@@ -1372,6 +1381,7 @@ static qboolean Netchan_Validate( netchan_t *chan, sizebuf_t *sb, qboolean *frag
 {
 	int bits_read = MSG_GetNumBitsRead( sb );
 	int bits_total = MSG_GetMaxBits( sb );
+	int frag_end = 0;
 
 	for( int i = 0; i < MAX_STREAMS; i++ )
 	{
@@ -1393,8 +1403,16 @@ static qboolean Netchan_Validate( netchan_t *chan, sizebuf_t *sb, qboolean *frag
 		if( frag_length[i] < 0 || frag_length[i] > ( FRAGMENT_MAX_SIZE << 3 ))
 			return false;
 
+		// fragments are excised in stream order, shifting later offsets back
+		// by the removed length, so a fragment that starts before the previous
+		// one ends can be shifted before the start of the message
+		if( frag_offset[i] < frag_end )
+			return false;
+
 		if( bits_read + frag_offset[i] + frag_length[i] > bits_total )
 			return false;
+
+		frag_end = frag_offset[i] + frag_length[i];
 	}
 
 	return true;
@@ -1985,7 +2003,7 @@ qboolean Netchan_Process( netchan_t *chan, sizebuf_t *msg )
 
 			if( fragid[i] != 0 )
 			{
-				fragbuf_t *pbuf = Netchan_FindBufferById( &chan->incomingbufs[i], fragid[i], true );
+				fragbuf_t *pbuf = Netchan_FindBufferById( &chan->incomingbufs[i], fragid[i], BitByte( frag_length[i] ));
 
 				if( pbuf )
 				{
@@ -2028,3 +2046,39 @@ qboolean Netchan_Process( netchan_t *chan, sizebuf_t *msg )
 
 	return true;
 }
+
+#if XASH_ENGINE_TESTS
+#include "tests.h"
+
+static void Test_Netchan_Validate( void )
+{
+	struct
+	{
+		qboolean frag_message[MAX_STREAMS];
+		int frag_offset[MAX_STREAMS];
+		int frag_length[MAX_STREAMS];
+		qboolean result;
+	} test_data[] =
+	{
+		{ { true, true }, { 0, 800 }, { 800, 800 }, true },     // stream 1 right after stream 0, like the sender does
+		{ { false, true }, { 0, 0 }, { 0, 800 }, true },        // stream 1 alone
+		{ { true, true }, { 800, 0 }, { 800, 800 }, false },    // stream 1 before stream 0, shifted before the message
+		{ { true, true }, { 1600, 800 }, { 800, 800 }, false }, // stream 1 before stream 0, shifted within the message
+		{ { true, true }, { 0, 792 }, { 800, 800 }, false },    // overlapping streams
+		{ { true, false }, { 7200, 0 }, { 1600, 0 }, false },   // past the end of the message
+	};
+	uint fragid[MAX_STREAMS] = { MAKE_FRAGID( 1, 1 ), MAKE_FRAGID( 1, 1 ) };
+	sizebuf_t sb;
+
+	for( int i = 0; i < ARRAYSIZE( test_data ); i++ )
+	{
+		MSG_StartReading( &sb, NULL, 0, 64, 64 + 8192 );
+		TASSERT_EQi( Netchan_Validate( NULL, &sb, test_data[i].frag_message, fragid, test_data[i].frag_offset, test_data[i].frag_length ), test_data[i].result );
+	}
+}
+
+void Test_RunNetchan( void )
+{
+	TRUN( Test_Netchan_Validate( ));
+}
+#endif // XASH_ENGINE_TESTS

@@ -477,7 +477,7 @@ static void R_DecalVertsLight( float *v, msurface_t *surf, int vertCount )
 	float		sample_size;
 	int		j;
 
-	sample_size = gEngine.Mod_SampleSizeForFace( surf ); 
+	sample_size = gEngine.Mod_SampleSizeForFace( surf );
 
 	for( j = 0; j < vertCount; j++, v += VERTEXSIZE )
 	{
@@ -1335,15 +1335,17 @@ remove all decals from anything
 used for full decals restart
 ===============
 */
-void R_ClearAllDecals( void )
+void R_ClearAllDecals( qboolean includePermanent )
 {
-	decal_t	*pdecal;
-	int	i;
-
 	// because gDecalCount may be zeroed after recach the decal limit
-	for( i = 0; i < MAX_RENDER_DECALS; i++ )
+	for( int i = 0; i < MAX_RENDER_DECALS; i++ )
 	{
-		pdecal = &gDecalPool[i];
+		decal_t *pdecal = &gDecalPool[i];
+
+		// don't remove permanent decals unless explicitly requested
+		if( !includePermanent && FBitSet( pdecal->flags, FDECAL_PERMANENT ))
+			continue;
+
 		R_DecalUnlink( pdecal );
 	}
 

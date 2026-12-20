@@ -49,7 +49,7 @@ static qboolean R_RecursiveLightPoint( model_t *model, mnode_t *node, float p1f,
 	color24		*lm, *dm;
 	mextrasurf_t	*info;
 	msurface_t	*surf;
-	matrix3x4		tbn;
+	matrix3x4		tbn = {0};
 	vec3_t		mid;
 
 	// didn't hit anything

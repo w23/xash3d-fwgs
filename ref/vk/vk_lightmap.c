@@ -608,6 +608,7 @@ void VK_UpdateBrushLightmap( const model_t *model, const matrix4x4 *transform )
 	g_lightmap_object_matrix = NULL;
 }
 
+// FIXME remove this and use ref/common CL_RunLightStyles() instead
 void VK_RunLightStyles( lightstyle_t *styles )
 {
 	int		i, k, flight, clight;
@@ -638,8 +639,8 @@ void VK_RunLightStyles( lightstyle_t *styles )
 		if( !gEngine.EngineGetParm( PARAM_GAMEPAUSED, 0 ) && frametime <= 0.1f )
 			ls->time += frametime; // evaluate local time
 
-		flight = (int)Q_floor( ls->time * 10 );
-		clight = (int)Q_ceil( ls->time * 10 );
+		flight = (int)floor( ls->time * 10 );
+		clight = (int)ceil( ls->time * 10 );
 		lerpfrac = ( ls->time * 10 ) - flight;
 		backlerp = 1.0f - lerpfrac;
 

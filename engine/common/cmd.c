@@ -132,25 +132,25 @@ Cbuf_InsertText
 Adds command text immediately after the current command
 ============
 */
-static void Cbuf_InsertTextToBuffer( cmdbuf_t *buf, const char *text, size_t len, size_t requested_len )
+static qboolean Cbuf_InsertTextToBuffer( cmdbuf_t *buf, const char *text, size_t len, size_t requested_len )
 {
 	if(( buf->cursize + requested_len ) >= sizeof( buf->data ))
 	{
 		Con_Reportf( S_WARN "%s: overflow\n", __func__ );
+		return false;
 	}
-	else
-	{
-		memmove( buf->data + len, buf->data, buf->cursize );
-		memcpy( buf->data, text, len );
-		buf->cursize += len;
-	}
+
+	memmove( buf->data + len, buf->data, buf->cursize );
+	memcpy( buf->data, text, len );
+	buf->cursize += len;
+	return true;
 }
 
-static void Cbuf_InsertTextLen( const char *text, size_t len, size_t requested_len )
+static qboolean Cbuf_InsertTextLen( const char *text, size_t len, size_t requested_len )
 {
 	// sometimes we need to insert more data than we have
 	// but also prevent overflow
-	Cbuf_InsertTextToBuffer( &cmd_text, text, len, requested_len );
+	return Cbuf_InsertTextToBuffer( &cmd_text, text, len, requested_len );
 }
 
 void Cbuf_InsertText( const char *text )
@@ -866,15 +866,14 @@ static void Cmd_ExecuteStringWithPrivilegeCheck( const char *text, qboolean isPr
 	cmdalias_t	*a = NULL;
 	convar_t *cvar = NULL;
 	char		command[MAX_CMD_LINE];
-	char		*pcmd = command;
-	int		len = 0;
+	size_t		len = 0;
 
 	cmd_condlevel = 0;
 
 	// cvar value substitution
 	if( cmd_scripting.value && isPrivileged )
 	{
-		while( *text )
+		while( *text && len < sizeof( command ) - 1 )
 		{
 			// check for escape
 			if(( *text == '\\' || *text == '$' ) && (*( text + 1 ) == '$' ))
@@ -884,25 +883,34 @@ static void Cmd_ExecuteStringWithPrivilegeCheck( const char *text, qboolean isPr
 			else if( *text == '$' )
 			{
 				char	token[MAX_CMD_LINE];
-				char	*ptoken = token;
+				size_t	tokenlen = 0;
 
 				// check for correct cvar name
 				text++;
 				while(( *text >= '0' && *text <= '9' ) || ( *text >= 'A' && *text <= 'Z' ) || ( *text >= 'a' && *text <= 'z' ) || ( *text == '_' ))
-					*ptoken++ = *text++;
-				*ptoken = 0;
+				{
+					if( tokenlen < sizeof( token ) - 1 )
+						token[tokenlen++] = *text;
+					text++;
+				}
+				token[tokenlen] = 0;
 
-				len += Q_strncpy( pcmd, Cvar_VariableString( token ), sizeof( token ) - len );
-				pcmd = command + len;
+				len += Q_strncpy( &command[len], Cvar_VariableString( token ), sizeof( command ) - len );
 
-				if( !*text ) break;
+				if( !*text || len >= sizeof( command ) - 1 )
+					break;
 			}
 
-			*pcmd++ = *text++;
-			len++;
+			command[len++] = *text++;
 		}
 
-		*pcmd = 0;
+		if( *text || len >= sizeof( command ))
+		{
+			Con_Printf( S_ERROR "%s: command string overflow\n", __func__ );
+			return;
+		}
+
+		command[len] = 0;
 		text = command;
 
 		while( *text == ':' )
@@ -1238,12 +1246,21 @@ static void Cmd_ExecScript( const char *filename )
 		return;
 	}
 
-	if( f[len - 1] != '\n' )
+	if( len <= 0 )
 	{
-		Cbuf_InsertTextLen( f, len, len + 1 );
-		Cbuf_InsertTextLen( "\n", 1, 1 );
+		Mem_Free( f );
+		return;
 	}
-	else Cbuf_InsertTextLen( f, len, len );
+
+	qboolean inserted;
+
+	if( f[len - 1] != '\n' )
+		inserted = Cbuf_InsertTextLen( "\n", 1, len + 1 ) && Cbuf_InsertTextLen( f, len, len );
+	else
+		inserted = Cbuf_InsertTextLen( f, len, len );
+
+	if( !inserted )
+		Con_Printf( S_ERROR "%s: command buffer overflow, %s is not executed\n", __func__, filename );
 
 	Mem_Free( f );
 }
@@ -1264,11 +1281,8 @@ static void Cmd_UnprivilegedExec_f( void )
 	Q_strncpy( cfgpath, Cmd_Argv( 1 ), sizeof( cfgpath ));
 	COM_DefaultExtension( cfgpath, ".cfg", sizeof( cfgpath ));
 
-	if( SV_GetMaxClients() == 1 )
-		allow = true;
-
 #if !XASH_DEDICATED
-	if( !allow && !Q_stricmp( GI->gamefolder, "tfc" ))
+	if( !Q_stricmp( GI->gamefolder, "tfc" ))
 	{
 		const char *const unprivileged_whitelist[] =
 		{

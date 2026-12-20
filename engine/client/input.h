@@ -46,6 +46,7 @@ void IN_GyroEvent( vec3_t data );
 void IN_GyroFinalizeMove( float *fw, float *side, float *dpitch, float *dyaw );
 void IN_GyroDrawDebug( void );
 
+qboolean IN_MouseConnected( void );
 uint IN_CollectInputDevices( void );
 void IN_LockInputDevices( qboolean lock );
 void IN_EngineAppendMove( float frametime, usercmd_t *cmd, qboolean active );
@@ -68,7 +69,7 @@ typedef enum
 } touchEventType;
 
 #if XASH_NO_TOUCH
-static inline void Touch_Draw( void ) { }
+static inline void Touch_Draw( qboolean in_menu ) { }
 static inline void Touch_SetClientOnly( byte state ) { }
 static inline void Touch_RemoveButton( const char *name, qboolean privileged ) { }
 static inline void Touch_HideButtons( const char *name, unsigned char hide, qboolean privileged ) { }
@@ -84,7 +85,7 @@ static inline void Touch_KeyEvent( int key, int down ) { }
 static inline qboolean Touch_WantVisibleCursor( void ) { return false; }
 static inline void Touch_NotifyResize( void ) { }
 #else
-void Touch_Draw( void );
+void Touch_Draw( qboolean in_menu );
 void Touch_SetClientOnly( byte state );
 void Touch_RemoveButton( const char *name, qboolean privileged );
 void Touch_HideButtons( const char *name, unsigned char hide, qboolean privileged );
@@ -153,7 +154,9 @@ typedef enum joy_calibration_state_s
 } joy_calibration_state_t;
 
 qboolean Joy_IsActive( void );
-void Joy_SetCapabilities( qboolean have_gyro, int num_touchpads );
+void Joy_AutoPreset( void );
+const char *Joy_SteamControllerPreset( int vendor, int product );
+void Joy_SetCapabilities( qboolean have_gyro, int num_touchpads, const char *preset );
 void Joy_SetCalibrationState( joy_calibration_state_t state );
 void Joy_AxisMotionEvent( engineAxis_t engineAxis, short value );
 void Joy_GyroEvent( vec3_t data );

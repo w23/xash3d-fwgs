@@ -804,10 +804,10 @@ void R_PolysetDrawSpansBlended( spanpackage_t *pspanpackage )
 
 /*
 ================
-R_PolysetDrawSpans8
+R_PolysetDrawSpansAdditiveGeneric
 ================
 */
-void R_PolysetDrawSpansAdditive( spanpackage_t *pspanpackage )
+static inline void R_PolysetDrawSpansAdditiveGeneric( spanpackage_t *pspanpackage, qboolean alphatexture )
 {
 	int     lcount;
 	pixel_t *lpdest;
@@ -857,9 +857,23 @@ void R_PolysetDrawSpansAdditive( spanpackage_t *pspanpackage )
 #endif
 
 					pixel_t temp = *lptex; // vid.colormap[*lptex + ( llight & 0xFF00 )];
-					temp = BLEND_COLOR( temp, vid.color );
+					qboolean visible;
 
-					*lpdest = BLEND_ADD( temp, *lpdest );
+					// a texture with alpha keeps it in the top bits, its pixels with none are left out
+					// as R_DrawStretchPic does it
+					if( alphatexture )
+					{
+						visible = ( temp >> 13 ) != 0;
+						temp = temp << 3;
+					}
+					else visible = temp != TRANSPARENT_COLOR;
+
+					if( visible )
+					{
+						temp = BLEND_COLOR( temp, vid.color );
+
+						*lpdest = BLEND_ADD( temp, *lpdest );
+					}
 
 				}
 				lpdest++;
@@ -883,6 +897,26 @@ void R_PolysetDrawSpansAdditive( spanpackage_t *pspanpackage )
 			pspanpackage++;
 	}
 	while( pspanpackage->count != -999999 );
+}
+
+/*
+================
+R_PolysetDrawSpansAdditive
+================
+*/
+void R_PolysetDrawSpansAdditive( spanpackage_t *pspanpackage )
+{
+	R_PolysetDrawSpansAdditiveGeneric( pspanpackage, false );
+}
+
+/*
+================
+R_PolysetDrawSpansTextureAdditive
+================
+*/
+void R_PolysetDrawSpansTextureAdditive( spanpackage_t *pspanpackage )
+{
+	R_PolysetDrawSpansAdditiveGeneric( pspanpackage, true );
 }
 
 
@@ -939,9 +973,12 @@ void R_PolysetDrawSpansGlow( spanpackage_t *pspanpackage )
 						return;
 #endif
 					pixel_t temp = *lptex; // vid.colormap[*lptex + ( llight & 0xFF00 )];
-					temp = BLEND_COLOR( temp, vid.color );
+					if( temp != TRANSPARENT_COLOR )
+					{
+						temp = BLEND_COLOR( temp, vid.color );
 
-					*lpdest = BLEND_ADD( temp, *lpdest );
+						*lpdest = BLEND_ADD( temp, *lpdest );
+					}
 
 				}
 				lpdest++;
@@ -982,6 +1019,8 @@ void R_PolysetDrawSpansTextureBlended( spanpackage_t *pspanpackage )
 	int     llight;
 	int     lzi;
 	short   *lpz;
+	// in 2D, as R_DrawStretchPic does it: the colour's alpha too
+	int     coloralpha = vid.is2d ? vid.alpha : 7;
 
 	do
 	{
@@ -1023,7 +1062,7 @@ void R_PolysetDrawSpansTextureBlended( spanpackage_t *pspanpackage )
 #endif
 					pixel_t temp = *lptex; // vid.colormap[*lptex + ( llight & 0xFF00 )];
 
-					int     alpha = temp >> 13;
+					int     alpha = ( temp >> 13 ) & coloralpha;
 					temp = temp << 3;
 					temp = BLEND_COLOR( temp, vid.color );
 					if( alpha == 7 )
@@ -1102,11 +1141,14 @@ void R_PolysetDrawSpans8_33( spanpackage_t *pspanpackage )
 				{
 					pixel_t temp = *lptex; // vid.colormap[*lptex + ( llight & 0xFF00 )];
 
-					int     alpha = tr.blend * 7;
-					if( alpha == 7 )
-						*lpdest = temp;
-					else if( alpha )
-						*lpdest = BLEND_ALPHA( alpha, temp, *lpdest ); // vid.alphamap[temp+ *lpdest*256];
+					if( temp != TRANSPARENT_COLOR )
+					{
+						int     alpha = tr.blend * 7;
+						if( alpha == 7 )
+							*lpdest = temp;
+						else if( alpha )
+							*lpdest = BLEND_ALPHA( alpha, temp, *lpdest ); // vid.alphamap[temp+ *lpdest*256];
+					}
 				}
 				lpdest++;
 				lzi += r_zistepx;
@@ -1187,8 +1229,11 @@ void R_PolysetFillSpans8( spanpackage_t *pspanpackage )
 						return;
 #endif
 					pixel_t src = *lptex;
-					*lpdest = vid.colormap[( src >> 3 ) | (( llight & 0x1F00 ) << 5 )] | ( src & 7 );
-					*lpz = lzi >> 16;
+					if( src != TRANSPARENT_COLOR )
+					{
+						*lpdest = vid.colormap[( src >> 3 ) | (( llight & 0x1F00 ) << 5 )] | ( src & 7 );
+						*lpz = lzi >> 16;
+					}
 				}
 				lpdest++;
 				lzi += r_zistepx;
