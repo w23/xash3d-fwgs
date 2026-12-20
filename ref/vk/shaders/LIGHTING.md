@@ -489,6 +489,17 @@ scaled. ReSTIR importance alpha is scaled too; reflection alpha is preserved.
 Rejection runs only after prepare, before spatial reconstruction.
 Spatial output feeds temporal directly; no post-spatial firefly or a-trous passes are added.
 
+Indirect diffuse uses `lc_bounce` -> `bounce_firefly_prepare` -> `bounce_firefly`
+before Poisson spatial reconstruction and SH conversion in `indiff_sh_init`.
+The half-resolution prepare pass averages auxiliary
+luminance over 2x2 blocks, including only in-bounds pixels at odd image edges.
+Rejection uses the same parity-shifted 12-block ring and central 4x4 exclusion as
+the fast path, with an upper-only mean + one standard deviation threshold. The
+original indirect diffuse RGB is scaled uniformly; alpha is preserved. The global
+firefly rejection flag still bypasses clamping. This replaces the previous
+16-pixel ring with a mean + two standard deviations threshold; the non-fast
+reflection rejection keeps its existing sampling and threshold.
+
 ## ReSTIR permutation sampling
 
 After `lc_path_shuffle` resolves duplicate donors, `restir_rotate_donors`

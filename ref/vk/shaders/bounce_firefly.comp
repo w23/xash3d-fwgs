@@ -3,6 +3,8 @@
 #define FIREFLY_INPUT indirect_diffuse
 #define FIREFLY_OUTPUT out_firefly_filtered_diffuse
 #define FIREFLY_PIXEL_SCALE 1
+#define FIREFLY_BLOCK_INPUT bounce_firefly_blocks
+#define FIREFLY_SIGMA_SCALE 1.0
 #ifndef FIREFLY_REMOVED_MAP
 #define FIREFLY_REMOVED_MAP 0
 #endif

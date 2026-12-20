@@ -1,11 +1,17 @@
 #define GLSL
 #include "ray_interop.h"
 #include "firefly_sampling_config.glsl"
+#ifndef FIREFLY_SIGMA_SCALE
+#define FIREFLY_SIGMA_SCALE 2.0
+#endif
 
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0) uniform UBO { UniformBuffer ubo; } ubo;
 layout(set=0,binding=1,rgba16f) uniform readonly image2D FIREFLY_INPUT;
 layout(set=0,binding=2,rgba16f) uniform writeonly image2D FIREFLY_OUTPUT;
+#ifdef FIREFLY_BLOCK_INPUT
+layout(set=0,binding=7,r32f) uniform readonly image2D FIREFLY_BLOCK_INPUT;
+#endif
 #if FIREFLY_REMOVED_MAP
 layout(set=0,binding=6,rgba16f) uniform writeonly image2D out_bounce_fireflies;
 #endif
@@ -58,6 +64,21 @@ void main() {
     float sumSquared = 0.0;
     int count = 0;
 
+#ifdef FIREFLY_BLOCK_INPUT
+    // Same parity-shifted 8x8 footprint as fast rejection; exclude central 4x4.
+    ivec2 block_min = p / 2 - ivec2(2) + (p & ivec2(1));
+    ivec2 block_size = (size + ivec2(1)) / 2;
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            if (x >= 1 && x <= 2 && y >= 1 && y <= 2) {
+                continue;
+            }
+            ivec2 q = block_min + ivec2(x, y);
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, block_size))) {
+                continue;
+            }
+            float value = imageLoad(FIREFLY_BLOCK_INPUT, q).r;
+#else
     for (int y = -FIREFLY_SAMPLE_RADIUS; y <= FIREFLY_SAMPLE_RADIUS; y += FIREFLY_SAMPLE_STEP) {
         for (int x = -FIREFLY_SAMPLE_RADIUS; x <= FIREFLY_SAMPLE_RADIUS; x += FIREFLY_SAMPLE_STEP) {
             if (abs(x) <= 1 && abs(y) <= 1) {
@@ -71,6 +92,7 @@ void main() {
 
             float value = luminance(imageLoad(FIREFLY_INPUT, q).rgb);
 
+#endif
             sum += value;
             sumSquared += value * value;
             ++count;
@@ -82,7 +104,7 @@ void main() {
     if (count > 0) {
         float mean = sum / float(count);
         float sigma = sqrt(max(sumSquared / float(count) - mean * mean, 0.0));
-        float limit = mean + 2.0 * sigma;
+        float limit = mean + FIREFLY_SIGMA_SCALE * sigma;
 
         if (center > limit) {
             scale = limit / center;

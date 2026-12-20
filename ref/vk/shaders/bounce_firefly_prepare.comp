@@ -1,0 +1,30 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define GLSL
+#include "ray_interop.h"
+
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set=0,binding=1,rgba16f) uniform readonly image2D indirect_diffuse;
+layout(set=0,binding=20,r32f) uniform writeonly image2D out_bounce_firefly_blocks;
+
+void main() {
+    ivec2 block = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(block, (ubo.ubo.res + ivec2(1)) / 2))) {
+        return;
+    }
+    float sum = 0.0, count = 0.0;
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            ivec2 p = block * 2 + ivec2(x, y);
+            if (any(greaterThanEqual(p, ubo.ubo.res))) {
+                continue;
+            }
+            vec3 color = max(imageLoad(indirect_diffuse, p).rgb, vec3(0));
+            sum += dot(color, vec3(0.2126, 0.7152, 0.0722));
+            count += 1.0;
+        }
+    }
+    // Average only the auxiliary signal; rejection scales the original RGB.
+    imageStore(out_bounce_firefly_blocks, block, vec4(sum / max(count, 1.0)));
+}
