@@ -136,13 +136,13 @@ int GAME_EXPORT PM_HullPointContents( hull_t *hull, int num, const vec3_t p )
 ==================
 PM_HullForBsp
 
-assume physent is valid
+returns NULL for a physent without a model
 ==================
 */
 hull_t *PM_HullForBsp( physent_t *pe, playermove_t *pmove, float *offset )
 {
-	Assert( pe != NULL );
-	Assert( pe->model != NULL );
+	if( !pe || !pe->model )
+		return NULL;
 
 	hull_t *hull;
 	switch( pmove->usehull )
@@ -160,8 +160,6 @@ hull_t *PM_HullForBsp( physent_t *pe, playermove_t *pmove, float *offset )
 		hull = &pe->model->hulls[1];
 		break;
 	}
-
-	Assert( hull != NULL );
 
 	// calculate an offset value to center the origin
 	VectorSubtract( hull->clip_mins, host.player_mins[pmove->usehull], offset );
@@ -260,10 +258,11 @@ loc0:
 	if( side ) frac = ( t1 + DIST_EPSILON ) / ( t1 - t2 );
 	else frac = ( t1 - DIST_EPSILON ) / ( t1 - t2 );
 
-	// inverted comparison also catches NaN (e.g. from a non-finite trace passed
-	// in by the game dll), which otherwise slips through both clamps and turns
-	// the backing-up loop below into an infinite loop, hanging the host
-	if( !( frac >= 0.0f )) frac = 0.0f;
+	// NaN (e.g. from a non-finite trace passed in by the game dll) otherwise
+	// slips through both clamps and turns the backing-up loop below into an
+	// infinite loop, hanging the host
+	if( IS_NAN( frac ) || frac < 0.0f )
+		frac = 0.0f;
 	if( frac > 1.0f ) frac = 1.0f;
 
 	midf = p1f + ( p2f - p1f ) * frac;
@@ -301,8 +300,7 @@ loc0:
 		// shouldn't really happen, but does occasionally
 		frac -= 0.1f;
 
-		// inverted comparison also catches NaN, see above
-		if( !( frac >= 0.0f ))
+		if( IS_NAN( frac ) || frac < 0.0f )
 		{
 			trace->fraction = midf;
 			VectorCopy( mid, trace->endpos );
@@ -741,6 +739,12 @@ float PM_TraceModel( playermove_t *pmove, physent_t *pe, float *start, float *en
 	hull_t *hull = PM_HullForBsp( pe, pmove, offset );
 
 	pmove->usehull = old_usehull;
+
+	if( !hull )
+	{
+		trace->allsolid = false;
+		return trace->fraction;
+	}
 
 	qboolean rotated;
 	if( pe->solid == SOLID_BSP && !VectorIsNull( pe->angles ))

@@ -886,10 +886,15 @@ void SCR_VidInit( void )
 		gameui.globals->scrHeight = refState.height;
 	}
 
+	// FIXME: while the engine uses clgame.scrInfo for its 2D drawing, call this here.
+	// Remove when clgame.scrInfo is refactored out.
+	CL_GetScreenInfo( NULL );
+
 	// notify vgui about screen size change
 	if( clgame.hInstance )
 	{
-		VGui_Startup( refState.width, refState.height );
+		// do not pass client library here, it's only passed once after loading
+		VGui_Startup( NULL, refState.width, refState.height );
 	}
 
 	CL_ClearSpriteTextures(); // now all hud sprites are invalid
@@ -933,8 +938,8 @@ void SCR_Init( void )
 	Cmd_AddCommand( "skyname", CL_SetSky_f, "set new skybox by basename" );
 	Cmd_AddCommand( "loadsky", CL_SetSky_f, "set new skybox by basename" );
 	Cmd_AddCommand( "viewpos", SCR_Viewpos_f, "prints current player origin" );
-	Cmd_AddCommand( "sizeup", SCR_SizeUp_f, "screen size up to 10 points" );
-	Cmd_AddCommand( "sizedown", SCR_SizeDown_f, "screen size down to 10 points" );
+	Cmd_AddRestrictedCommand( "sizeup", SCR_SizeUp_f, "screen size up to 10 points" );
+	Cmd_AddRestrictedCommand( "sizedown", SCR_SizeDown_f, "screen size down to 10 points" );
 
 	if( !UI_LoadProgs( ))
 	{

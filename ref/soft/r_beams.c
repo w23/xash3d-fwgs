@@ -200,8 +200,6 @@ static void R_DrawSegs( vec3_t source, vec3_t delta, float width, float scale, f
 		beamseg_t nextSeg;
 		vec3_t    vPoint1, vPoint2;
 
-		Assert( noiseIndex < ( NOISE_DIVISIONS << 16 ));
-
 		float fraction = i * div;
 
 		VectorMA( source, fraction, delta, nextSeg.pos );
@@ -815,7 +813,7 @@ static qboolean R_BeamComputePoint( int beamEnt, vec3_t pt )
 	}
 
 	// get attachment
-	if( attach > 0 )
+	if( attach > 0 && attach <= ARRAYSIZE( ent->attachment ))
 		VectorCopy( ent->attachment[attach - 1], pt );
 	else if( ent->index == ( gp_cl->playernum + 1 ))
 		VectorCopy( gp_cl->simorg, pt );

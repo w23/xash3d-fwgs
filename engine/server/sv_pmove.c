@@ -25,8 +25,6 @@ static void SV_GetTrueOrigin( sv_client_t *cl, int edictnum, vec3_t origin );
 
 void SV_ClipPMoveToEntity( physent_t *pe, const vec3_t start, vec3_t mins, vec3_t maxs, const vec3_t end, pmtrace_t *tr )
 {
-	Assert( tr != NULL );
-
 	if( svgame.physFuncs.ClipPMoveToEntity != NULL )
 	{
 		// do custom sweep test
@@ -195,7 +193,6 @@ static void SV_AddLinksToPmove( areanode_t *node, const vec3_t pmove_mins, const
 	physent_t	*pe;
 
 	pl = SV_EdictNum( svgame.pmove->player_index + 1 );
-	Assert( SV_IsValidEdict( pl ));
 
 	// touch linked edicts
 	for( l = node->solid_edicts.next; l != &node->solid_edicts; l = next )
@@ -517,7 +514,7 @@ static void SV_SetupPMove( playermove_t *pmove, sv_client_t *cl, usercmd_t *ucmd
 	vec3_t	absmin, absmax;
 	edict_t	*clent = cl->edict;
 
-	pmove->frametime = ucmd->msec * 0.001f;
+	pmove->frametime = ucmd->msec / 1000.0f;
 	pmove->player_index = NUM_FOR_EDICT( clent ) - 1;
 	pmove->multiplayer = (svs.maxclients > 1) ? true : false;
 	pmove->time = (float)(cl->timebase * 1000.0);
@@ -546,7 +543,6 @@ static void SV_SetupPMove( playermove_t *pmove, sv_client_t *cl, usercmd_t *ucmd
 	pmove->deadflag = clent->v.deadflag;
 	pmove->spectator = 0; // spectator physic all execute on client
 	pmove->movetype = clent->v.movetype;
-	if( pmove->multiplayer ) pmove->onground = -1;
 	pmove->waterlevel = clent->v.waterlevel;
 	pmove->watertype = clent->v.watertype;
 	pmove->maxspeed = svgame.movevars.maxspeed; // GoldSrc uses sv_maxspeed here?
@@ -586,6 +582,23 @@ static void SV_SetupPMove( playermove_t *pmove, sv_client_t *cl, usercmd_t *ucmd
 
 	SV_AddLinksToPmove( sv_areanodes, absmin, absmax );
 	SV_AddLaddersToPmove( sv_areanodes, absmin, absmax );
+
+	// restore onground from the player's previous move, like the client prediction does
+	// mods that skip PM_CategorizePosition (Firearms bipod) rely on it
+	pmove->onground = -1;
+	if( FBitSet( clent->v.flags, FL_ONGROUND ))
+	{
+		int ground = SV_IsValidEdict( clent->v.groundentity ) ? NUM_FOR_EDICT( clent->v.groundentity ) : 0;
+
+		for( int i = 0; i < pmove->numphysent; i++ )
+		{
+			if( pmove->physents[i].info == ground )
+			{
+				pmove->onground = i;
+				break;
+			}
+		}
+	}
 }
 
 static void SV_FinishPMove( playermove_t *pmove, sv_client_t *cl )

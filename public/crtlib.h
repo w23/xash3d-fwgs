@@ -111,6 +111,7 @@ int Q_vsnprintf( char *buffer, size_t buffersize, const char *format, va_list ar
 int Q_snprintf( char *buffer, size_t buffersize, const char *format, ... ) FORMAT_CHECK( 3 );
 #define Q_strpbrk strpbrk
 void COM_StripColors( const char *in, char *out );
+void COM_StripControlChars( char *dst, const char *src, size_t size ); // drops what a terminal would act on instead of printing
 #define Q_memprint( val ) Q_pretifymem( val, 2 )
 char *Q_pretifymem( float value, int digitsafterdecimal ) RETURNS_NONNULL;
 void COM_FileBase( const char *in, char *out, size_t size );
@@ -326,7 +327,7 @@ static inline char *Q_stristr( const char *s1, const char *s2 )
 char *Q_stristr( const char *s1, const char *s2 );
 #endif // !HAVE_STRCASESTR
 
-#if HAVE_STRCHRNUL && !XASH_IOS
+#if HAVE_STRCHRNUL && !XASH_APPLE
 #define Q_strchrnul strchrnul
 #else // !HAVE_STRCHRNUL
 static inline char *Q_strchrnul( const char *s, int c )

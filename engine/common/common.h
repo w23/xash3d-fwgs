@@ -139,13 +139,6 @@ typedef enum instance_e
 
 #define FORCE_DRAW_VERSION_TIME 5.0 // draw version for 5 seconds
 
-#ifdef _DEBUG
-void DBG_AssertFunction( qboolean fExpr, const char* szExpr, const char* szFile, int szLine, const char* szMessage );
-#define Assert( f )		DBG_AssertFunction( f, #f, __FILE__, __LINE__, NULL )
-#else
-#define Assert( f )
-#endif
-
 extern convar_t	gl_vsync;
 extern convar_t	scr_loading;
 extern convar_t	scr_download;
@@ -282,6 +275,12 @@ typedef enum bugcomp_e
 
 	// keep platform text input enabled during gameplay, for mods that read text events on their own
 	BUGCOMP_ALWAYS_ENABLE_TEXT_INPUT = BIT( 5 ),
+
+	// keep BSP texture names in their original case, like in GoldSrc
+	BUGCOMP_PRESERVE_TEXTURE_NAME_CASE = BIT( 6 ),
+
+	// don't split key bindings by semicolon, like in GoldSrc
+	BUGCOMP_BIND_NOSPLIT = BIT( 7 ),
 } bugcomp_t;
 
 typedef struct host_parm_s
@@ -304,6 +303,7 @@ typedef struct host_parm_s
 
 	host_redirect_t rd; // remote console
 
+	float window_insets[4]; // safe area insets: left, top, right, bottom fractions of the window
 	void   *hWnd;          // main window
 
 	// command line parms
@@ -409,7 +409,7 @@ void FS_Init( void );
 void FS_Shutdown( void );
 void *FS_GetNativeObject( const char *obj );
 int FS_Close( file_t *file );
-search_t *FS_Search( const char *pattern, int caseinsensitive, int gamedironly )
+search_t *FS_Search( const char *pattern, int caseinsensitive, int search_flags )
 	MALLOC_LIKE( _Mem_Free, 1 ) WARN_UNUSED_RESULT;
 file_t *FS_Open( const char *filepath, const char *mode, qboolean gamedironly )
 	MALLOC_LIKE( FS_Close, 1 ) WARN_UNUSED_RESULT;
@@ -585,7 +585,7 @@ void Host_WriteServerConfig( const char *name );
 void Host_WriteOpenGLConfig( void );
 void Host_WriteVideoConfig( void );
 void Host_WriteConfig( void );
-void Host_Error( const char *error, ... ) FORMAT_CHECK( 1 );
+void Host_Error( const char *error, ... ) FORMAT_CHECK( 1 ) NORETURN;
 void Host_ValidateEngineFeatures( uint32_t mask, uint32_t features );
 void Host_Frame( double time );
 void Host_Credits( void );
@@ -706,6 +706,7 @@ int CSCR_LoadDefaultCVars( const char *scriptfilename );
 // hpak.c
 //
 const char *COM_ResourceTypeFromIndex( int index );
+qboolean COM_ResourceTypeSupported( int type );
 const char *COM_DownloadCachePath( char *buf, size_t size, const char *path, qboolean incomplete );
 void HPAK_Init( void );
 qboolean HPAK_GetDataPointer( const char *filename, struct resource_s *pRes, byte **buffer, int *size );
@@ -733,8 +734,20 @@ typedef enum connprotocol_e
 	PROTO_CURRENT = 0, // Xash3D 49
 	// RIP Xash3D 48
 	PROTO_QUAKE = 2, // Quake 15
-	PROTO_GOLDSRC, // GoldSrc 48
+	PROTO_GOLDSRC_STEAM, // GoldSrc 48
+	PROTO_GOLDSRC_WON46, // GoldSrc 46
+	PROTO_GOLDSRC_WON45, // GoldSrc 45
 } connprotocol_t;
+
+static inline qboolean COM_IsGoldSrcProtocol( connprotocol_t proto )
+{
+	return proto == PROTO_GOLDSRC_STEAM || proto == PROTO_GOLDSRC_WON46 || proto == PROTO_GOLDSRC_WON45;
+}
+
+static inline qboolean COM_IsGoldSrcWONProtocol( connprotocol_t proto )
+{
+	return proto == PROTO_GOLDSRC_WON46 || proto == PROTO_GOLDSRC_WON45;
+}
 
 // shared calls
 struct physent_s;
@@ -750,6 +763,7 @@ qboolean CL_IsIntermission( void );
 qboolean CL_DisableVisibility( void );
 qboolean CL_IsRecordDemo( void );
 qboolean CL_IsPlaybackDemo( void );
+qboolean CL_IsFileRequested( const char *filename );
 qboolean UI_CreditsActive( void );
 void *UI_GetMenuFactory( void );
 int CL_GetMaxClients( void );
@@ -761,6 +775,7 @@ static inline qboolean CL_IsIntermission( void ) { return false; }
 static inline qboolean CL_DisableVisibility( void ) { return false; }
 static inline qboolean CL_IsRecordDemo( void ) { return false; }
 static inline qboolean CL_IsPlaybackDemo( void ) { return false; }
+static inline qboolean CL_IsFileRequested( const char *filename ) { return false; }
 static inline qboolean UI_CreditsActive( void ) { return false; }
 static inline void *UI_GetMenuFactory( void ) { return NULL; }
 static inline int CL_GetMaxClients( void ) { return SV_GetMaxClients(); }
@@ -832,6 +847,7 @@ byte *LZSS_Compress( byte *pInput, int inputLength, uint *pOutputSize );
 uint LZSS_Decompress( const byte *pInput, byte *pOutput, size_t input_len, size_t output_len );
 void GL_FreeImage( const char *name );
 void VID_Init( void );
+void VID_UpdateWindowInsets( void );
 void UI_SetActiveMenu( qboolean fActive );
 void UI_ShowConnectionWarning( void );
 void Cmd_Null_f( void );

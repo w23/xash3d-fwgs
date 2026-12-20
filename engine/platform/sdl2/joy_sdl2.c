@@ -154,6 +154,36 @@ static void SDLash_GameControllerAddMappings( const char *name )
 	Mem_Free( p );
 }
 
+static const char *SDLash_GameControllerPreset( SDL_GameController *gc )
+{
+#if XASH_PSVITA
+	return "psvita";
+#elif SDL_VERSION_ATLEAST( 2, 0, 14 )
+#if SDL_VERSION_ATLEAST( 2, 30, 0 )
+	// Steam Input virtual gamepad reports the real controller's IDs and type, but its buttons are remapped to the Xbox layout
+	if( SDL_GameControllerGetSteamHandle( gc ))
+		return "xbox";
+#endif // SDL_VERSION_ATLEAST( 2, 30, 0 )
+
+	const char *preset = Joy_SteamControllerPreset( SDL_GameControllerGetVendor( gc ), SDL_GameControllerGetProduct( gc ));
+
+	if( preset )
+		return preset;
+
+	switch( SDL_GameControllerGetType( gc ))
+	{
+	case SDL_CONTROLLER_TYPE_PS3:
+	case SDL_CONTROLLER_TYPE_PS4:
+	case SDL_CONTROLLER_TYPE_PS5:
+		return "playstation";
+	default:
+		return "xbox";
+	}
+#else
+	return NULL;
+#endif
+}
+
 static void SDLash_SetActiveGameController( SDL_JoystickID id )
 {
 	if( g_current_gamepad_id == id )
@@ -170,7 +200,7 @@ static void SDLash_SetActiveGameController( SDL_JoystickID id )
 	if( id < 0 )
 	{
 		g_current_gamepad = NULL;
-		Joy_SetCapabilities( false, 0 );
+		Joy_SetCapabilities( false, 0, NULL );
 		Joy_SetCalibrationState( JOY_NOT_CALIBRATED );
 	}
 	else
@@ -191,7 +221,7 @@ static void SDLash_SetActiveGameController( SDL_JoystickID id )
 		}
 #endif // SDL_VERSION_ATLEAST( 2, 0, 14 )
 
-		Joy_SetCapabilities( have_gyro, num_touchpads );
+		Joy_SetCapabilities( have_gyro, num_touchpads, SDLash_GameControllerPreset( g_current_gamepad ));
 	}
 }
 
@@ -348,34 +378,33 @@ void Platform_CalibrateGamepadGyro( void )
 	SDLash_RestartCalibration();
 }
 
-void Platform_Vibrate2( float time, int val1, int val2, uint flags )
+/*
+=============
+SDLash_GamepadVibrate
+
+=============
+*/
+qboolean SDLash_GamepadVibrate( float time, int low_freq, int high_freq )
 {
 #if SDL_VERSION_ATLEAST( 2, 0, 9 )
 	SDL_GameController *gc = g_current_gamepad;
 
 	if( g_current_gamepad_id < 0 || !gc )
-		return;
+		return false;
 
-	if( val1 < 0 )
-		val1 = COM_RandomLong( 0x7FFF, 0xFFFF );
+	if( low_freq < 0 )
+		low_freq = COM_RandomLong( 0x7FFF, 0xFFFF );
 
-	if( val2 < 0 )
-		val2 = COM_RandomLong( 0x7FFF, 0xFFFF );
+	if( high_freq < 0 )
+		high_freq = COM_RandomLong( 0x7FFF, 0xFFFF );
 
 	Uint32 ms = (Uint32)ceil( time );
-	SDL_GameControllerRumble( gc, val1, val2, ms );
+	SDL_GameControllerRumble( gc, low_freq, high_freq, ms );
+
+	return true;
+#else
+	return false;
 #endif // SDL_VERSION_ATLEAST( 2, 0, 9 )
-}
-
-/*
-=============
-Platform_Vibrate
-
-=============
-*/
-void Platform_Vibrate( float time, char flags )
-{
-	Platform_Vibrate2( time, -1, -1, flags );
 }
 
 /*

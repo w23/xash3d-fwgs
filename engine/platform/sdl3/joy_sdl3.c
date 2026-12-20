@@ -149,6 +149,28 @@ static void SDLash_GamepadAddMappings( const char *name )
 	Mem_Free( p );
 }
 
+static const char *SDLash_GamepadPreset( SDL_Gamepad *gc )
+{
+	// Steam Input virtual gamepad reports the real controller's IDs and type, but its buttons are remapped to the Xbox layout
+	if( SDL_GetGamepadSteamHandle( gc ))
+		return "xbox";
+
+	const char *preset = Joy_SteamControllerPreset( SDL_GetGamepadVendor( gc ), SDL_GetGamepadProduct( gc ));
+
+	if( preset )
+		return preset;
+
+	switch( SDL_GetGamepadType( gc ))
+	{
+	case SDL_GAMEPAD_TYPE_PS3:
+	case SDL_GAMEPAD_TYPE_PS4:
+	case SDL_GAMEPAD_TYPE_PS5:
+		return "playstation";
+	default:
+		return "xbox";
+	}
+}
+
 static void SDLash_SetActiveGamepad( SDL_JoystickID id )
 {
 	if( g_current_gamepad_id == id )
@@ -163,7 +185,7 @@ static void SDLash_SetActiveGamepad( SDL_JoystickID id )
 	if( id == 0 )
 	{
 		g_current_gamepad = NULL;
-		Joy_SetCapabilities( false, 0 );
+		Joy_SetCapabilities( false, 0, NULL );
 		Joy_SetCalibrationState( JOY_NOT_CALIBRATED );
 	}
 	else
@@ -180,7 +202,7 @@ static void SDLash_SetActiveGamepad( SDL_JoystickID id )
 			SDLash_RestartCalibration();
 		}
 
-		Joy_SetCapabilities( have_gyro, SDL_GetNumGamepadTouchpads( g_current_gamepad ));
+		Joy_SetCapabilities( have_gyro, SDL_GetNumGamepadTouchpads( g_current_gamepad ), SDLash_GamepadPreset( g_current_gamepad ));
 	}
 }
 
@@ -323,32 +345,29 @@ void Platform_CalibrateGamepadGyro( void )
 	SDLash_RestartCalibration();
 }
 
-void Platform_Vibrate2( float time, int val1, int val2, uint flags )
+/*
+=============
+SDLash_GamepadVibrate
+
+=============
+*/
+qboolean SDLash_GamepadVibrate( float time, int low_freq, int high_freq )
 {
 	SDL_Gamepad *gc = g_current_gamepad;
 
 	if( g_current_gamepad_id == 0 || !gc )
-		return;
+		return false;
 
-	if( val1 < 0 )
-		val1 = COM_RandomLong( 0x7FFF, 0xFFFF );
+	if( low_freq < 0 )
+		low_freq = COM_RandomLong( 0x7FFF, 0xFFFF );
 
-	if( val2 < 0 )
-		val2 = COM_RandomLong( 0x7FFF, 0xFFFF );
+	if( high_freq < 0 )
+		high_freq = COM_RandomLong( 0x7FFF, 0xFFFF );
 
 	Uint32 ms = (Uint32)ceil( time );
-	SDL_RumbleGamepad( gc, val1, val2, ms );
-}
+	SDL_RumbleGamepad( gc, low_freq, high_freq, ms );
 
-/*
-=============
-Platform_Vibrate
-
-=============
-*/
-void Platform_Vibrate( float time, char flags )
-{
-	Platform_Vibrate2( time, -1, -1, flags );
+	return true;
 }
 
 /*
