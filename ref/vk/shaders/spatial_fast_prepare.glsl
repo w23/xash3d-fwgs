@@ -81,7 +81,10 @@ void main() {
         vec4 radiance = imageLoad(reflection_reuse_base, p);
 
         valid = valid && radiance.w > 0.0;
-        color = imageLoad(firefly_filtered_specular, p).rgb;
+        vec4 lobe = imageLoad(firefly_filtered_specular, p);
+
+        color = lobe.rgb;
+        importance = lobe.a; // Reflection alpha is k; firefly passes preserve it.
         ray.xyz = ray_length > 0.0 ? ray.xyz / ray_length : N;
 #else
         ray_length = ray.w;
@@ -120,9 +123,14 @@ void main() {
             importance = dot(max(radiance.rgb * material_response, vec3(0)), vec3(0.2126, 0.7152, 0.0722));
         }
 #endif
+#if FAST_KIND != 2
         if (!valid) {
             color = vec3(0);
         }
+#else
+        // Sky/mirror bypasses still need RGB+k even when the finite-ray
+        // packed representation cannot be used for neighbor reuse.
+#endif
         float depth = abs((ubo.ubo.view * vec4(pos.xyz, 1)).z);
 
         encoded = fastPack(depth, N, ray.xyz, R, rough, response, cone, confidence, valid, ray_length);

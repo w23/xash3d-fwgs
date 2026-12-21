@@ -454,23 +454,38 @@ The primary transparency signal is composited without temporal history.
 `rt_restir_spatial_fast 1` selects separate eight-tap gathers
 for ReSTIR diffuse, ReSTIR specular and reflection. Diffuse uses
 `rt_restir_diffuse_radius` (default 12); specular and reflection use
-`rt_restir_spatial_fast_radius` (default 4). Set the fast switch to 0 to use the previous gathers.
+`rt_restir_spatial_fast_radius` (default 7). For reflections this is the upper
+limit of the adaptive projected footprint. Set the fast switch to 0 to use the previous gathers.
 Each channel has its own prepare pass and packed RGBA32UI image (16 bytes per
 pixel) plus RGBA16F radiance. There is no group-shared cache or group barrier.
 Inter-pass resource synchronization is handled by the graph as usual.
 
 The first three packed words carry FP16 view depth, dithered oct8 shading normal,
-oct8 sample direction, five-bit roughness saturated at 0.5, binary confidence,
+oct8 sample direction, five-bit roughness (0..1 for reflections, saturated at 0.5 for ReSTIR), binary confidence,
 validity, eight-bit log source response, oct8 reflection vector and six-bit angular
 cone width. Log response is log2(1+x)/16 quantized to 255 levels, covering 0..65535.
 The fourth word retains full ray length for reflection temporal compatibility.
 Radiance stays separate. ReSTIR prepare applies visibility before storing radiance;
 there are no light IDs or separate shadow visibility reconstruction in fast mode.
 
-The gather uses the saved direction without endpoint/position correction. Fresnel
-is applied at the receiver. Reflection uses the incident radiance from
-reflection_reuse_base, forming an experimental white Phong lobe during preparation.
-ReSTIR keeps white LTC lobes. This intentionally approximates the previous filter.
+Reflection tracing and reservoir selection use a white conductor (F=1). The
+stored RGB already includes the white BRDF*cos/pdf estimator and reservoir W;
+neither receiving-surface color nor its Fresnel is baked into this RGB. No
+Phong response is multiplied into RGB during prepare or reconstruction.
+Schlick base-color influence `k = 1 - (1 - V.H)^5` is computed for the selected
+ray and stored in lobe alpha. `reflection_reuse_radiance` and its split images
+instead encode alpha as `1+k`, reserving zero for invalid samples. Both firefly
+stages suppress RGB outliers only and preserve this metadata.
+
+Both gathers reuse the donor direction without endpoint correction. Each
+sample is shaded as `white_rgb * (k * F0_center + 1 - k)` before summing, where
+`F0_center = mix(0.04, linear_base_color_center, metalness_center)`. Phong
+overlap supplies a scalar compatibility weight to both numerator and denominator;
+Fresnel, PDF and W never enter that weight. A center-only bypass uses the same
+filtered lobe and the same material expression, including mirrors and sky.
+The existing final luminance limit runs after reconstruction/material shading.
+The mix pass adds the result without a second material tint, also when the
+legacy separated-reflection flag is enabled. ReSTIR keeps white LTC lobes.
 Depth/normal/roughness gates use packed values; ReSTIR retains the rational variance
 weight and filters confidence with the same weights as radiance. Material values
 are read only at the receiver. Changing fast mode resets temporal histories.
@@ -486,8 +501,11 @@ packed depth/normal/roughness gates use the block representative. Sigma is compu
 from block means, deliberately reducing the influence of intra-block outliers.
 Only this auxiliary signal is averaged; the original receiver RGB is uniformly
 scaled. ReSTIR importance alpha is scaled too; reflection alpha is preserved.
-Rejection runs only after prepare, before spatial reconstruction.
+The fast rejection follows prepare and the initial reflection firefly pass;
+reconstruction and its bypass both consume its output, so switching the gather
+does not switch the rejection stages. Other fast channels reject after prepare.
 Spatial output feeds temporal directly; no post-spatial firefly or a-trous passes are added.
+The existing bilateral stays after temporal, with its surface-color gate.
 
 Indirect diffuse uses `lc_bounce` -> `bounce_firefly_prepare` -> `bounce_firefly`
 before Poisson spatial reconstruction and SH conversion in `indiff_sh_init`.

@@ -84,6 +84,7 @@ void main() {
                 float scale = min(luma, mean + sigma) / luma;
 
                 color.rgb *= scale;
+                // Reflection alpha is precomputed k, not an outlier signal.
 #if FAST_KIND != 2
                 // Visible contributions that are suppressed by firefly rejection
                 // should not retain their unsuppressed confidence importance.

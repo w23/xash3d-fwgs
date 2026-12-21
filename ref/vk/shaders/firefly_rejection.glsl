@@ -36,6 +36,7 @@ void storeSplit(ivec2 p, vec4 signal, float scale) {
 #if FIREFLY_SPLIT_REFLECTION
     vec4 source = imageLoad(reflection_reuse_radiance, p);
 
+    // RGB is the weighted white lobe; alpha is the unchanged validity + k tag.
     imageStore(out_reflection_reuse_base, p, vec4(source.rgb * scale, source.a));
 #if REFLECTION_REUSE_FIREFLIES
     imageStore(out_reflection_fireflies, p, vec4(source.rgb * (1.0 - scale), source.a));

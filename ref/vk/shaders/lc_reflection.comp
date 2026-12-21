@@ -19,7 +19,6 @@ layout(set = 0, binding = 7) uniform samplerCube skybox;
 layout(set = 0, binding = 10, rgba32f) uniform readonly image2D position_t;
 layout(set = 0, binding = 11, rgba16f) uniform readonly image2D normals_gs;
 layout(set = 0, binding = 12, rgba8) uniform readonly image2D material_rmxx;
-layout(set = 0, binding = 13, rgba8) uniform readonly image2D base_color_a;
 layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D out_indirect_specular;
 layout(set = 0, binding = 23, rgba32f) uniform writeonly image2D out_reflection_direction_pdf;
 
@@ -42,6 +41,7 @@ layout(set = 0, binding = 61, rgba32f) uniform readonly image2D lc_path_reprojec
 
 #include "bounce_path_config.glsl"
 #include "reflection_path_config.glsl"
+#include "reflection_lobe.glsl"
 #include "ray_primary_common.glsl"
 #include "ray_primary_hit.glsl"
 #include "primary_view.glsl"
@@ -307,10 +307,9 @@ void main() {
     }
 
     vec2 rm = imageLoad(material_rmxx, pix).rg;
-    bool separated = (ubo.ubo.renderer_flags & RENDERER_FLAG_SEPARATED_REFLECTION) != 0u;
-
-    MaterialProperties material = MaterialProperties(
-        separated ? vec3(1) : SRGBtoLINEAR(imageLoad(base_color_a, pix).rgb), separated ? 1.0 : rm.y, rm.x);
+    // Trace and reservoir selection use a white conductor (F = 1). The
+    // receiving material is applied only by reconstruction, including bypasses.
+    MaterialProperties material = MaterialProperties(vec3(1.0), 1.0, rm.x);
 
     uint selected_seed = xxhash32(uvec4(uvec2(pix), ubo.ubo.random_seed, 0x72667265u)) & 8388607u;
     vec3 direction, previous_hit, incident;
@@ -370,17 +369,17 @@ void main() {
 
     float W = lcNormalization(reservoir);
 
-    // Store the selected incident sample with its source proposal and RIS normalization.
-    if (hit.w > 0.0 && pdf > 0.0 && rm.x >= 0.004 && W > 0.0) {
-        imageStore(out_reflection_reuse_radiance, pix, vec4(incident * (W / pdf), 1.0));
+    // selected already contains the white BRDF*cos/pdf estimator. Apply W
+    // once to RGB; k is stable directional metadata, never a rejection signal.
+    vec3 color = clamp(selected * W, vec3(0.0), vec3(65504.0));
+    float k = reflectionBaseColorInfluence(V, direction);
+
+    // Alpha in the reuse image is 1+k: zero remains the invalid-sample tag.
+    // The RGBA16F lobe carries unencoded k, also for mirrors and sky misses.
+    if (pdf > 0.0 && W > 0.0) {
+        imageStore(out_reflection_reuse_radiance, pix, vec4(color, 1.0 + k));
     }
-
-    vec3 color = selected * W;
-
-    // Preserve raw estimator luminance: target/final clamps hide fireflies.
-    color *= min(1.0, REFLECTION_PATH_FINAL_LUMINANCE_MAX / max(lcWeight(color), 1e-6));
-
-    imageStore(out_indirect_specular, pix, vec4(clamp(color, vec3(0), vec3(65504)), 0));
+    imageStore(out_indirect_specular, pix, vec4(color, k));
     imageStore(out_reflection_direction_pdf, pix, vec4(direction * hit.w, pdf));
     imageStore(out_reflection_hit_pos, pix, hit);
     imageStore(out_temporal_lc_reflection_hit_identity, pix, identity);

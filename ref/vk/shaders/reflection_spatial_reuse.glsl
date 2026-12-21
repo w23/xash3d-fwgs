@@ -5,6 +5,7 @@
 #include "color_spaces.glsl"
 #include "brdf.glsl"
 #include "reflection_temporal_config.glsl"
+#include "reflection_lobe.glsl"
 
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0) uniform UBO { UniformBuffer ubo; } ubo;
@@ -20,13 +21,8 @@ layout(set=0,binding=8,rgba16f) uniform writeonly image2D out_reflection_reused_
 layout(set=0,binding=9,rgba32f) uniform readonly image2D reflection_fireflies;
 #endif
 
-#if RECON_USE_CENTER_BRDF && RECON_USE_PHONG_SPOT
+#if RECON_USE_CENTER_BRDF
 layout(set=0,binding=10,rgba32f) uniform readonly image2D reflection_direction_pdf;
-
-#if REFLECTION_REUSE_FIREFLIES
-layout(set=0,binding=11,rgba16f) uniform readonly image2D indirect_specular;
-#endif
-
 #endif
 
 #include "spatial_lobe_common.glsl"
@@ -39,7 +35,7 @@ bool inFrame(ivec2 p) {
     return all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ubo.ubo.res));
 }
 
-vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
+vec3 reconstruct(ivec2 p, vec3 center, vec3 receiverF0, out float meanRayLength) {
     vec4 surface = imageLoad(position_t, p);
     vec2 rm = imageLoad(material_rmxx, p).rg;
     vec4 centerHit = imageLoad(reflection_hit_pos, p);
@@ -59,10 +55,6 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
         G = -G;
         N = -N;
     }
-    bool separated = (ubo.ubo.renderer_flags & RENDERER_FLAG_SEPARATED_REFLECTION) != 0u;
-
-    MaterialProperties material = MaterialProperties(separated ? vec3(1) : SRGBtoLINEAR(imageLoad(base_color_a, p).rgb),
-                                                     separated ? 1.0 : rm.y, rm.x);
     float depth = max(viewDepth(surface.xyz), 1e-5);
     float alpha = rm.x * rm.x;
     float pixelsPerWorld = abs(ubo.ubo.proj[1][1]) * float(ubo.ubo.res.y) / (2.0 * depth);
@@ -70,7 +62,6 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
     float normalWidth = mix(0.005, 0.25, alpha);
     float invAlphaScale = 1.0 / max(alpha, 0.02);
     vec3 reflected = reflect(-V, N);
-    vec3 centerF0 = mix(vec3(0.04), material.base_color, material.metalness);
     float contactBlend = 1.0;
 #if RECON_USE_CENTER_BRDF && RECON_USE_CONTACT_FALLBACK
     float nearest = 1e30, second = 1e30;
@@ -174,11 +165,6 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
 #endif
         vec3 sum = excess ? vec3(0.0) : center;
         float weightSum = excess ? 0.0 : 1.0;
-#if RECON_USE_CENTER_BRDF && RECON_USE_PHONG_SPOT
-        // The response gain is also a gather weight: normalize by it to keep
-        // a uniform reflected signal unchanged as the gather radius grows.
-        vec3 responseWeightSum = vec3(weightSum);
-#endif
         float lengthSum = meanRayLength;
         float lengthWeightSum = meanRayLength > 0.0 ? 1.0 : 0.0;
 #if RECON_USE_CENTER_BRDF && RECON_USE_HIT_DEDUP
@@ -247,7 +233,14 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
             if (distanceToHit <= 1e-6) {
                 continue;
             }
-            vec3 L = toHit / distanceToHit;
+            vec4 sourceRay = imageLoad(reflection_direction_pdf, q);
+
+            if (sourceRay.w <= 0.0 || dot(sourceRay.xyz, sourceRay.xyz) <= 1e-12) {
+                continue;
+            }
+            // Reuse the donor direction and its precomputed Fresnel influence.
+            // Hit endpoints still supply spatial bounds and length metadata.
+            vec3 L = normalize(sourceRay.xyz);
 #if RECON_USE_HIT_HORIZON
             if (dot(G, L) <= 0.0) {
                 continue;
@@ -257,11 +250,6 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
                 continue;
             }
 #if RECON_USE_PHONG_SPOT
-            vec4 sourceRay = imageLoad(reflection_direction_pdf, q);
-
-            if (sourceRay.w <= 0.0 || dot(sourceRay.xyz, sourceRay.xyz) <= 1e-12) {
-                continue;
-            }
             vec2 sourceRM = imageLoad(material_rmxx, q).rg;
             // The same world-space spot subtends different angles at the two origins.
             float sourceAlpha = max(sourceRM.x * sourceRM.x, sqrt(1e-5));
@@ -270,30 +258,19 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
             vec3 sourceV = normalize(ubo.ubo.inv_view[3].xyz - neighbor.xyz);
             vec3 sourceL = normalize(sourceRay.xyz);
 
-            vec3 sourceF0 =
-                separated ? vec3(1.0) : mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, q).rgb), sourceRM.y);
-            vec3 sourceResponse =
-                spotFresnel(sourceV, sourceL, sourceF0) *
+            float sourceResponse =
                 spotPhong(sourceN, sourceV, sourceL, sourceAlpha, atan(RECON_SPOT_RADIUS_SCALE * sourceAlpha));
-            vec3 centerResponse = spotFresnel(V, L, centerF0) * spotPhongAligned(max(dot(reflected, L), 0.0), alpha,
-                                                                                 atan(spotRadius / distanceToHit));
+            float centerResponse = spotPhongAligned(max(dot(reflected, L), 0.0), alpha,
+                                                    atan(spotRadius / distanceToHit));
 
-            // Reweight the resolved RIS color with bounded, symmetric contrast.
-            // Equal responses keep the original energy; neither tail can cause a singularity.
-            vec3 gain = 2.0 * centerResponse / max(centerResponse + sourceResponse, vec3(1e-6));
-            vec3 color = imageLoad(firefly_filtered_specular, q).rgb;
-#if REFLECTION_REUSE_FIREFLIES
-            if (excess) {
-                color = max(imageLoad(indirect_specular, q).rgb - color, vec3(0.0));
-            }
-#endif
-            vec3 contribution = color * gain;
-#else
-            vec3 diffuse, specular;
+            // Compatibility is a scalar normalized weight, never a second
+            // BRDF/PDF or a material-dependent response correction.
+            float gain = 2.0 * centerResponse / max(centerResponse + sourceResponse, 1e-6);
 
-            evalSplitBRDF(N, L, V, material, diffuse, specular);
-            vec3 contribution = source.rgb * specular;
+            weight *= gain;
 #endif
+            // The producer encodes valid samples as alpha=1+k in RGBA32F.
+            vec3 contribution = reflectionLobeColor(vec4(source.rgb, source.a - 1.0), receiverF0);
             if (any(isnan(contribution)) || any(isinf(contribution))) {
                 continue;
             }
@@ -309,9 +286,6 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
             acceptedHits[acceptedCount++] = hit.xyz;
 #endif
             sum += contribution * weight;
-#if RECON_USE_PHONG_SPOT
-            responseWeightSum += gain * weight;
-#endif
             weightSum += weight;
             // Use the accepted base gather and distances from the center, just
             // like radiance reconstruction. Residual fireflies do not steer it.
@@ -323,7 +297,7 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
             if (imageLoad(position_t, q).w <= 0.0) {
                 continue;
             }
-            vec3 color = imageLoad(firefly_filtered_specular, q).rgb;
+            vec3 color = reflectionLobeColor(imageLoad(firefly_filtered_specular, q), receiverF0);
 
             if (any(isnan(color)) || any(isinf(color))) {
                 continue;
@@ -339,15 +313,9 @@ vec3 reconstruct(ivec2 p, vec3 center, out float meanRayLength) {
             }
 #endif
         }
-#if RECON_USE_CENTER_BRDF && RECON_USE_PHONG_SPOT
-        if (weightSum > 0.0) {
-            result += sum / max(responseWeightSum, vec3(1e-6));
-        }
-#else
         if (weightSum > 0.0) {
             result += sum / weightSum;
         }
-#endif
         if (!excess && lengthWeightSum > 0.0) {
             meanRayLength = mix(meanRayLength, lengthSum / lengthWeightSum, contactBlend);
         }
@@ -365,9 +333,13 @@ void main() {
         return;
     }
     vec4 signal = imageLoad(firefly_filtered_specular, p);
+    vec2 rm = imageLoad(material_rmxx, p).rg;
+    vec3 receiverF0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), rm.y);
     float meanRayLength;
 
-    signal.rgb = clamp(reconstruct(p, signal.rgb, meanRayLength), vec3(0.0), vec3(65504.0));
+    vec3 center = reflectionLobeColor(signal, receiverF0);
+
+    signal.rgb = reflectionFinalColor(reconstruct(p, center, receiverF0, meanRayLength));
     signal.a = encodeReflectionLength(meanRayLength);
     imageStore(out_reflection_reused_specular, p, signal);
 }

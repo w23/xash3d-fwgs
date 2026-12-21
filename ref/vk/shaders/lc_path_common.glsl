@@ -4,7 +4,8 @@
 #include "lc_trace.glsl"
 
 // Version the seed + reservoir estimator together on shader reload.
-const float LC_PATH_HISTORY_VERSION = 7.0;
+// Reflection reservoirs now target the material-free white estimator.
+const float LC_PATH_HISTORY_VERSION = 8.0;
 
 bool lcPathSeedMetadataValid(vec4 metadata) {
     return !any(isnan(metadata)) && !any(isinf(metadata)) && metadata.y == LC_PATH_HISTORY_VERSION &&

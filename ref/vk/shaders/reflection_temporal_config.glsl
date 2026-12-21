@@ -12,10 +12,10 @@ const float REFLECTION_ACCUMULATION_ROUGHNESS_END = 0.40;
 const float REFLECTION_SURFACE_REPROJECTION_ACCUMULATION_MIN = 0.5;
 // History alpha records the method actually used to accumulate this texel.
 // Values also version the raw RGB + metric hit-length statistics layout.
-// Legacy alpha == 1 and the previous 2/3/4 layout have no variance history.
-const float REFLECTION_HISTORY_RAW = 5.0;
-const float REFLECTION_HISTORY_SURFACE = 6.0;
-const float REFLECTION_HISTORY_PARALLAX = 7.0;
+// Previous tags (1..7) predate the material-free lobe + receiver Fresnel model.
+const float REFLECTION_HISTORY_RAW = 8.0;
+const float REFLECTION_HISTORY_SURFACE = 9.0;
+const float REFLECTION_HISTORY_PARALLAX = 10.0;
 const float REFLECTION_VARIANCE_UPDATE_WEIGHT = 0.2;
 const float REFLECTION_TEMPORAL_NOISE_RELATIVE_START = 0.03;
 const float REFLECTION_TEMPORAL_NOISE_RELATIVE_END = 0.20;
