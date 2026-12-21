@@ -17,6 +17,7 @@ layout(set=0,binding=3,rgba8) uniform readonly image2D material_rmxx;
 #if FAST_KIND == 2
 layout(set=0,binding=4,rgba32f) uniform readonly image2D reflection_direction_pdf;
 layout(set=0,binding=5,rgba32f) uniform readonly image2D reflection_reuse_base;
+layout(set=0,binding=6,rgba16f) uniform readonly image2D firefly_filtered_specular;
 #else
 layout(set=0,binding=4,rgba32f) uniform readonly image2D FAST_RAY;
 layout(set=0,binding=5,rgba16f) uniform readonly image2D FAST_LOBE;
@@ -65,7 +66,11 @@ void main() {
         vec2 jitter = vec2(uintToFloat01(seed), uintToFloat01(xxhash32(seed))) - 0.5;
         N = normalDecode(clamp(normalEncode(N) + jitter / 255.0, 0.0, 1.0));
         vec3 R = reflect(-V, N);
+#if FAST_KIND == 2
+        float rough = imageLoad(material_rmxx, p).x;
+#else
         float rough = min(imageLoad(material_rmxx, p).x, 0.5);
+#endif
         vec4 ray = imageLoad(FAST_RAY, p);
         float ray_length;
         bool valid;
@@ -76,7 +81,7 @@ void main() {
         vec4 radiance = imageLoad(reflection_reuse_base, p);
 
         valid = valid && radiance.w > 0.0;
-        color = radiance.rgb;
+        color = imageLoad(firefly_filtered_specular, p).rgb;
         ray.xyz = ray_length > 0.0 ? ray.xyz / ray_length : N;
 #else
         ray_length = ray.w;
@@ -98,10 +103,6 @@ void main() {
         cone = 0.0;
 #else
         float response = spotPhongAligned(max(dot(R, ray.xyz), 0.0), max(alpha, sqrt(1e-5)), cone);
-#endif
-#if FAST_KIND == 2
-        // Experimental white lobe; material Fresnel is applied by the receiver.
-        color *= response;
 #endif
 #if FAST_KIND != 2
         // Importance includes material response but deliberately excludes visibility:

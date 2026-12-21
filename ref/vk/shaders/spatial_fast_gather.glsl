@@ -9,6 +9,9 @@
 #include "spatial_lobe_common.glsl"
 #include "spatial_fast_pack.glsl"
 #include "reflection_temporal_config.glsl"
+#if FAST_KIND == 2
+#include "reflection_spatial_config.glsl"
+#endif
 #include "direct_variance_weight.glsl"
 #include "direct_temporal_confidence.glsl"
 layout(local_size_x=8,local_size_y=8) in;
@@ -117,7 +120,13 @@ void main() {
     }
 #endif
     vec4 center_color = imageLoad(FAST_COLOR_IN, p);
+#if FAST_KIND == 2
+    // Resolved reflection colors already include their source material response.
+    vec3 sum = center_color.rgb;
+    vec3 response_total = vec3(1.0);
+#else
     vec3 sum = center_color.rgb * fastMaterial(N, R, fastUnoct(c.y), f0, rm.y);
+#endif
     float total = 1.0;
 #if FAST_KIND != 2
     vec2 confidence = vec2(0);
@@ -133,6 +142,12 @@ void main() {
 #endif
 #if FAST_KIND == 0
     float radius = ubo.ubo.restir_diffuse_radius;
+#elif FAST_KIND == 2
+    // Project the reflection footprint; the user radius remains an upper limit.
+    float pixels_per_world = abs(ubo.ubo.proj[1][1]) * float(ubo.ubo.res.y) / (2.0 * max(depth, 1e-5));
+    float min_radius = RECON_MIN_RADIUS * smoothstep(0.004, 0.15, original_roughness);
+    float radius = min(clamp(2.0 * rm.x * rm.x * uintBitsToFloat(c.w) * pixels_per_world,
+                             min_radius, RECON_MAX_RADIUS), ubo.ubo.spatial_fast_radius);
 #else
     float radius = ubo.ubo.spatial_fast_radius;
 #endif
@@ -179,8 +194,8 @@ void main() {
             if (!fastValid(s)) {
 #if FAST_KIND != 2
                 gatherDirectConfidence(confidence, imageLoad(restir_confidence, q), FAST_KIND, w);
-#endif
                 total += w;
+#endif
                 continue;
             }
             vec3 L = fastUnoct(s.y);
@@ -193,6 +208,23 @@ void main() {
             receiver = spotPhongAligned(max(dot(R, L), 0.0), alpha, cone);
 #endif
             float source = fastUnresponse(s.y >> 23);
+#if FAST_KIND == 2
+            vec2 source_rm = imageLoad(material_rmxx, q).rg;
+            vec3 source_f0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, q).rgb), source_rm.y);
+
+            if ((ubo.ubo.renderer_flags & RENDERER_FLAG_SEPARATED_REFLECTION) != 0u) {
+                source_f0 = vec3(1.0);
+            }
+            vec3 center_response = receiver * fastMaterial(N, R, L, f0, rm.y);
+            vec3 source_response = source * fastMaterial(sn, fastUnoct(s.z), L, source_f0, source_rm.y);
+            // Apply the full response ratio to both color and normalization.
+            // Low receiver Fresnel/lobe overlap must not count as a dark sample.
+            vec3 response_weight = w * 2.0 * center_response /
+                                   max(center_response + source_response, vec3(1e-6));
+
+            sum += imageLoad(FAST_COLOR_IN, q).rgb * response_weight;
+            response_total += response_weight;
+#else
             float gain = 2.0 * receiver / max(receiver + source, 1e-6);
 
             w *= gain;
@@ -203,12 +235,15 @@ void main() {
             gatherDirectConfidence(confidence, imageLoad(restir_confidence, q), FAST_KIND, w);
 #endif
             total += w;
+#endif
         }
     }
 #if FAST_KIND == 2
     float a = encodeReflectionLength(uintBitsToFloat(c.w));
+    vec3 result = sum / response_total;
 #else
     float a = resolveDirectConfidence(confidence);
+    vec3 result = sum / max(total, 1e-6);
 #endif
-    imageStore(FAST_RESULT, p, vec4(clamp(sum / max(total, 1e-6), vec3(0), vec3(65504)), a));
+    imageStore(FAST_RESULT, p, vec4(clamp(result, vec3(0), vec3(65504)), a));
 }

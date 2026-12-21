@@ -30,8 +30,13 @@ float fastUnresponse(uint v) {
 
 uvec4 fastPack(float depth, vec3 N, vec3 L, vec3 R, float rough, float response, float cone, bool confidence,
                bool valid, float length_value) {
+#if FAST_KIND == 2
+    float rough_scale = 1.0;
+#else
+    float rough_scale = 2.0;
+#endif
     return uvec4((packHalf2x16(vec2(min(depth, 65504.0), 0)) & 65535u) | (fastOct(N) << 16),
-                 fastOct(L) | (uint(round(clamp(rough * 2.0, 0.0, 1.0) * 31.0)) << 16) | (uint(confidence) << 21) |
+                 fastOct(L) | (uint(round(clamp(rough * rough_scale, 0.0, 1.0) * 31.0)) << 16) | (uint(confidence) << 21) |
                      (uint(valid) << 22) | (fastResponse(response) << 23),
                  fastOct(R) | (uint(round(clamp(cone / (0.5 * kPi), 0.0, 1.0) * 63.0)) << 16),
                  floatBitsToUint(length_value));
@@ -42,7 +47,11 @@ float fastDepth(uvec4 d) {
 }
 
 float fastRough(uvec4 d) {
+#if FAST_KIND == 2
+    return float((d.y >> 16) & 31u) / 31.0;
+#else
     return float((d.y >> 16) & 31u) * (0.5 / 31.0);
+#endif
 }
 
 float fastConfidence(uvec4 d) {
