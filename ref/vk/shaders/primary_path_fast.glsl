@@ -126,7 +126,7 @@ float primaryNextT(float t) {
 
 // Never confirm a candidate: every ADD/GLOW hit, including coincident sprites,
 // contributes. No depth sort, tie breaking, hit array or additive-layer limit.
-vec3 primaryAdditiveSegment(Ray ray, float t_min, float t_max, bool linear_space,
+vec3 primaryAdditiveSegment(Ray ray, float t_min, float t_max, bool camera_segment,
 	bool attenuate, RayFog fog, float media_t, float segment_offset) {
 	vec3 sum = vec3(0);
 	if (t_min > t_max) return sum;
@@ -141,16 +141,17 @@ vec3 primaryAdditiveSegment(Ray ray, float t_min, float t_max, bool linear_space
 		if (attenuate) {
 			const float hit_t = rayQueryGetIntersectionTEXT(rq, false);
 			const float distance = max(hit_t - media_t, 0.0) + (media_t == 0.0 ? segment_offset : 0.0);
-			const float fog_distance = fog.liquid ? distance :
-				abs((ubo.ubo.view * vec4(ray.direction * distance, 0.0)).z);
-			transmission = rtFogSegmentTransmission(fog, fog_distance, false, false);
+			const float fog_distance = fog.liquid ? distance : camera_segment
+				? max(rtFogDepth(ray.origin + ray.direction * hit_t) - fog.distance, 0.0)
+				: abs((ubo.ubo.view * vec4(ray.direction * distance, 0.0)).z);
+			transmission = rtFogSegmentTransmission(fog, fog_distance, false, camera_segment);
 			if (!fog.liquid) {
 				uint ignored_mask;
 				transmission *= exp(-volumeOpticalDepth(ray.origin + ray.direction * media_t,
 					ray.direction, distance, ignored_mask));
 			}
 		}
-		sum += transmission * (linear_space ? SRGBtoLINEAR(value) : value);
+		sum += transmission * (camera_segment ? value : SRGBtoLINEAR(value));
 	}
 	return sum;
 }
@@ -172,7 +173,7 @@ vec3 cachedReflection(vec3 origin, vec3 direction, float roughness, float path_l
 		if (has_additive)
 			blend.rgb += blend.a * primaryAdditiveSegment(ray, t_min,
 				committed ? rayQueryGetIntersectionTEXT(rq, true) : ray.dist,
-				false, false, rtInitialFog(), 0.0, 0.0);
+				true, false, rtInitialFog(), 0.0, 0.0);
 		if (!committed) break;
 		const ModelHeader model = getModelHeader(rayQueryGetIntersectionInstanceIdEXT(rq, true));
 		if (primaryLegacyMode(model.mode)) {
@@ -280,8 +281,11 @@ vec4 tracePrimaryPath(Ray ray, out RayPayloadPrimary background, out float first
 		if (layer == 0) first_hit = hit_t;
 		if (has_additive) {
 			const vec3 additive = primaryAdditiveSegment(ray, t_min, hit_t,
-				!camera_segment, !camera_segment, fog, media_t, segment_offset);
-			if (camera_segment) legacy.rgb += legacy.a * additive;
+				camera_segment, true, fog, media_t, segment_offset);
+			// weight covers medium attenuation up to media_t; the additive query
+			// evaluates only the remaining interval to each sprite. Keep MIX
+			// revealage separate so neither factor is applied twice.
+			if (camera_segment) legacy.rgb += legacy.a * weight * additive;
 			else radiance += weight * additive;
 		}
 

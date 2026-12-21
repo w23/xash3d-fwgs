@@ -367,7 +367,12 @@ unlit blending. No transparency mode samples opacity as a random hit/miss.
 Media are integrated between consecutive hits, before applying surface opacity,
 without re-integrating intervals already consumed by particles. Layers on the
 initial camera segment retain sRGB legacy composition;
-those behind glass/water contribute to the linear transmitted path. The old
+those behind glass/water contribute to the linear transmitted path. Each ADD/GLOW
+hit is attenuated by fog and volume transmittance up to its own depth, including
+on the initial camera segment. This includes medium attenuation accumulated
+before earlier MIX layers, without applying their revealage twice. The additive
+query evaluates extinction only; volume scattering is still integrated once by
+the regular media pass. The old
 16-unit behind-surface soft-particle overshoot is disabled. Check particle
 intersections when comparing images.
 The original `ray_primary.comp`, `primary_path.glsl` and `volumetric_trace.comp`
