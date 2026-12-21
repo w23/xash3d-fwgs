@@ -82,9 +82,10 @@ Ray getPrimaryRay(in vec2 uv) {
 	return ret;
 }
 
-// Exactly one closest-hit query, shared by every material category.
-// Only rejected faces, projected decals and alpha-test holes are skipped here.
-bool tracePrimarySegment(rayQueryEXT rq, Ray ray, float t_min, uint mask, float alpha_lod) {
+// Find the next occluding/blended surface. ADD/GLOW never commit a hit:
+// their entire contribution is summed over the resolved interval below.
+bool tracePrimarySegment(rayQueryEXT rq, Ray ray, float t_min, uint mask, float alpha_lod, out bool has_additive) {
+	has_additive = false;
 	if (t_min > ray.dist) return false;
 	// Refractive instances disable hardware face culling and use the per-material rule below.
 	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsCullFrontFacingTrianglesEXT,
@@ -95,6 +96,10 @@ bool tracePrimarySegment(rayQueryEXT rq, Ray ray, float t_min, uint mask, float 
 			rayQueryGetIntersectionGeometryIndexEXT(rq, false));
 		const ModelHeader model = getModelHeader(rayQueryGetIntersectionInstanceIdEXT(rq, false));
 		if (model.mode == MATERIAL_MODE_DECAL) continue;
+		if (primaryAdditiveMode(model.mode)) {
+			has_additive = true;
+			continue;
+		}
 		const Material material = getKusok(kusok_index).material;
 		const bool translucent = model.mode == MATERIAL_MODE_TRANSLUCENT;
 		if (!primaryLegacyMode(model.mode) && !transparencyFaceVisible(material.refraction_ior,
@@ -102,24 +107,52 @@ bool tracePrimarySegment(rayQueryEXT rq, Ray ray, float t_min, uint mask, float 
 			rayQueryGetIntersectionFrontFaceEXT(rq, false)))
 			continue;
 
-		// Only alpha-test holes reject a visible candidate. MIX/ADD/GLOW,
-		// glass and water must participate in the same nearest-hit search.
-		if (model.mode != MATERIAL_MODE_OPAQUE_ALPHA_TEST || material.tex_base_color == TEX_BASE_SKYBOX) {
-			rayQueryConfirmIntersectionEXT(rq);
-			continue;
+		// Alpha clipping stays deterministic; MIX, glass and water keep
+		// their nearest-surface ordering.
+		if (model.mode == MATERIAL_MODE_OPAQUE_ALPHA_TEST && material.tex_base_color != TEX_BASE_SKYBOX) {
+			const AlphaCandidateGeometry geom = readCandidateAlphaGeometry(rq);
+			if (textureLod(textures[nonuniformEXT(material.tex_base_color)], geom.uv, alpha_lod).a < 0.1)
+				continue;
 		}
-
-		const AlphaCandidateGeometry geom = readCandidateAlphaGeometry(rq);
-		if (textureLod(textures[nonuniformEXT(material.tex_base_color)], geom.uv, alpha_lod).a >= 0.1)
-			rayQueryConfirmIntersectionEXT(rq);
+		rayQueryConfirmIntersectionEXT(rq);
 	}
 	return rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
 }
 
-// Advance on the same ray by one representable distance. In particular,
-// particles do not move the origin, change the ray budget or skip thin gaps.
+// MIX advances past the consumed surface. Additive layers do not advance the ray.
 float primaryNextT(float t) {
 	return uintBitsToFloat(floatBitsToUint(max(t, 0.0)) + 1u);
+}
+
+// Never confirm a candidate: every ADD/GLOW hit, including coincident sprites,
+// contributes. No depth sort, tie breaking, hit array or additive-layer limit.
+vec3 primaryAdditiveSegment(Ray ray, float t_min, float t_max, bool linear_space,
+	bool attenuate, RayFog fog, float media_t, float segment_offset) {
+	vec3 sum = vec3(0);
+	if (t_min > t_max) return sum;
+	rayQueryEXT rq;
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsCullFrontFacingTrianglesEXT | gl_RayFlagsNoOpaqueEXT,
+		GEOMETRY_BIT_BLEND, ray.origin, t_min, ray.direction, t_max);
+	while (rayQueryProceedEXT(rq)) {
+		const ModelHeader model = getModelHeader(rayQueryGetIntersectionInstanceIdEXT(rq, false));
+		if (!primaryAdditiveMode(model.mode)) continue;
+		const vec3 value = primaryLegacyLayer(rq, model, false).rgb;
+		float transmission = 1.0;
+		if (attenuate) {
+			const float hit_t = rayQueryGetIntersectionTEXT(rq, false);
+			const float distance = max(hit_t - media_t, 0.0) + (media_t == 0.0 ? segment_offset : 0.0);
+			const float fog_distance = fog.liquid ? distance :
+				abs((ubo.ubo.view * vec4(ray.direction * distance, 0.0)).z);
+			transmission = rtFogSegmentTransmission(fog, fog_distance, false, false);
+			if (!fog.liquid) {
+				uint ignored_mask;
+				transmission *= exp(-volumeOpticalDepth(ray.origin + ray.direction * media_t,
+					ray.direction, distance, ignored_mask));
+			}
+		}
+		sum += transmission * (linear_space ? SRGBtoLINEAR(value) : value);
+	}
+	return sum;
 }
 
 vec3 cachedReflection(vec3 origin, vec3 direction, float roughness, float path_length) {
@@ -134,7 +167,13 @@ vec3 cachedReflection(vec3 origin, vec3 direction, float roughness, float path_l
 		// On overflow still resolve the background instead of losing it.
 		if (layer == MAX_PRIMARY_LEGACY_LAYERS) mask &= ~uint(GEOMETRY_BIT_BLEND);
 		rayQueryEXT rq;
-		if (!tracePrimarySegment(rq, ray, t_min, mask, 2.0)) break;
+		bool has_additive;
+		const bool committed = tracePrimarySegment(rq, ray, t_min, mask, 2.0, has_additive);
+		if (has_additive)
+			blend.rgb += blend.a * primaryAdditiveSegment(ray, t_min,
+				committed ? rayQueryGetIntersectionTEXT(rq, true) : ray.dist,
+				false, false, rtInitialFog(), 0.0, 0.0);
+		if (!committed) break;
 		const ModelHeader model = getModelHeader(rayQueryGetIntersectionInstanceIdEXT(rq, true));
 		if (primaryLegacyMode(model.mode)) {
 			const vec4 value = primaryLegacyLayer(rq, model);
@@ -235,9 +274,16 @@ vec4 tracePrimaryPath(Ray ray, out RayPayloadPrimary background, out float first
 		uint mask = GEOMETRY_BIT_OPAQUE | GEOMETRY_BIT_ALPHA_TEST | GEOMETRY_BIT_REFRACTIVE;
 		if (legacy_layers < MAX_PRIMARY_LEGACY_LAYERS) mask |= GEOMETRY_BIT_BLEND;
 		rayQueryEXT rq;
-		const bool committed = tracePrimarySegment(rq, ray, t_min, mask, 0.0);
+		bool has_additive;
+		const bool committed = tracePrimarySegment(rq, ray, t_min, mask, 0.0, has_additive);
 		const float hit_t = committed ? rayQueryGetIntersectionTEXT(rq, true) : ray.dist;
 		if (layer == 0) first_hit = hit_t;
+		if (has_additive) {
+			const vec3 additive = primaryAdditiveSegment(ray, t_min, hit_t,
+				!camera_segment, !camera_segment, fog, media_t, segment_offset);
+			if (camera_segment) legacy.rgb += legacy.a * additive;
+			else radiance += weight * additive;
+		}
 
 		uint kusok_index = 0u;
 		ModelHeader model;

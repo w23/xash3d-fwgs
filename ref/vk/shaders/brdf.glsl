@@ -345,8 +345,7 @@ vec3 SampleGGXReflection ( vec3 i , vec2 alpha , vec2 rand ) {
 #define BRDF_TYPE_DIFFUSE 1
 #define BRDF_TYPE_SPECULAR 2
 
-int brdfGetSample(vec2 rnd, MaterialProperties material, vec3 view, vec3 geometry_normal, vec3 shading_normal, /*float alpha, */out vec3 out_direction, inout vec3 inout_throughput) {
-#if 1
+int brdfGetSample(vec2 rnd, MaterialProperties material, vec3 view, vec3 geometry_normal, vec3 shading_normal, out vec3 out_direction, inout vec3 inout_throughput) {
 	// See SELECTING BRDF LOBES in 14.3.6 RT Gems 2
 	// TODO DRY brdfComputeGltfModel
 	// Use shading_normal as H estimate
@@ -402,42 +401,6 @@ if (g_mat_gltf2) {
 		return BRDF_TYPE_NONE;
 
 	return brdf_type;
-#else
-	int brdf_type = BRDF_TYPE_DIFFUSE;
-	// FIXME address translucency properly
-	const float alpha = (base_a.a);
-	if (1. > alpha && rand01() > alpha) {
-		brdf_type = BRDF_TYPE_SPECULAR;
-		// TODO: when not sampling randomly: throughput *= (1. - base_a.a);
-		bounce_direction = normalize(refract(direction, geometry_normal, .95));
-		geometry_normal = -geometry_normal;
-		//throughput /= base_a.rgb;
-	} else {
-		if (material.metalness == 1.0f && material.roughness == 0.0f) {
-			// Fast path for mirrors
-			brdf_type = BRDF_TYPE_SPECULAR;
-		} else {
-			// Decide whether to sample diffuse or specular BRDF (based on Fresnel term)
-			const float brdf_probability = getBrdfProbability(material, -direction, shading_normal);
-			if (rand01() < brdf_probability) {
-				brdf_type = BRDF_TYPE_SPECULAR;
-				throughput /= brdf_probability;
-			}
-		}
-
-		const vec2 u = vec2(rand01(), rand01());
-		vec3 brdf_weight = vec3(0.);
-		if (!evalIndirectCombinedBRDF(u, shading_normal, geometry_normal, -direction, material, brdf_type, bounce_direction, brdf_weight))
-			return false;
-		throughput *= brdf_weight;
-	}
-
-	const float throughput_threshold = 1e-3;
-	if (dot(throughput, throughput) < throughput_threshold)
-		return false;
-
-	return true;
-#endif
 }
 
 #endif //ifndef BRDF_GLSL_INCLUDED

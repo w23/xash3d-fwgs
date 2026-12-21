@@ -348,15 +348,22 @@ sample has the same optical path; the upsample rejects those taps instead of
 leaking fog through foreground geometry. Reflection branches retain their existing
 cached shading; this pass integrates the camera's continuing transmission path.
 
-Primary uses one loop over closest hits for all material types. Each iteration
-issues one query containing opaque, alpha-tested, MIX/ADD/GLOW and refractive
-geometry. An immediate opaque hit fills the G-buffer after just one primary
-query; transparent hits continue the chain. There is no inner legacy-layer
-traversal. Its cached-reflection rays also follow a closest-hit chain. Legacy hits
-fetch only UV, vertex colour and base colour; they do not evaluate the PBR hit
-shader. Accumulation needs no hit array or sort. Up to 64 legacy layers per
-primary path are processed, with a separate limit of 32 physical transparent
-surfaces; exhausting the legacy budget still resolves the physical background.
+Primary follows closest hits for opaque, alpha-tested, MIX and refractive
+geometry. ADD/GLOW candidates never commit a closest hit. If traversal encounters
+additive geometry, a separate query sums every ADD/GLOW contribution in the
+interval up to the nearest surface. It never confirms an intersection, so both
+coincident flare/glow sprites contribute without sorting or instance tie breaking.
+Opaque-only intervals need no additive query. MIX and physical transmission still
+bound the intervals so foreground opacity attenuates additive effects behind it.
+The same accumulation is used by the primary path's cached-reflection rays.
+Legacy hits fetch only UV, vertex colour and base colour; they do not evaluate the
+PBR hit shader. Up to 64 MIX layers and 32 physical transparent surfaces per
+primary path are processed; additive hits do not consume either layer budget.
+Alpha clipping is deterministic: surviving samples are opaque and use the
+G-buffer. Soft alpha surfaces use explicit
+transmission and lightcache shading; legacy MIX/ADD/GLOW layers use continuous
+unlit blending. No transparency mode samples opacity as a random hit/miss.
+
 Media are integrated between consecutive hits, before applying surface opacity,
 without re-integrating intervals already consumed by particles. Layers on the
 initial camera segment retain sRGB legacy composition;
