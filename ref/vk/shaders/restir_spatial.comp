@@ -13,8 +13,8 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
-layout(set = 0, binding = 3, rgba16f) uniform readonly image2D restir_lobe_diffuse;
-layout(set = 0, binding = 4, rgba16f) uniform readonly image2D restir_lobe_specular;
+layout(set = 0, binding = 3, rgba16f) uniform readonly image2D restir_diffuse_fast_filtered;
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D restir_specular_fast_filtered;
 layout(set = 0, binding = 5, rgba32f) uniform readonly image2D restir_sample_diffuse;
 layout(set = 0, binding = 6, rgba32f) uniform readonly image2D restir_sample_specular;
 layout(set = 0, binding = 7, rgba32f) uniform readonly image2D position_t;
@@ -81,8 +81,8 @@ void main() {
     vec4 diffuse = vec4(0), specular = vec4(0);
 
     if (ubo.ubo.restir_spatial == 0u) {
-        diffuse.rgb = imageLoad(restir_lobe_diffuse, p).rgb;
-        specular.rgb = imageLoad(restir_lobe_specular, p).rgb;
+        diffuse.rgb = imageLoad(restir_diffuse_fast_filtered, p).rgb;
+        specular.rgb = imageLoad(restir_specular_fast_filtered, p).rgb;
     } else if (imageLoad(position_t, p).w > 0.0) {
         Surface c = surfaceAt(p);
         vec3 f0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), c.rm.y);

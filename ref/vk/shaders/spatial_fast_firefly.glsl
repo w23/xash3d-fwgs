@@ -20,13 +20,13 @@ float fireflyLuma(vec3 x) {
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
 
-    if (any(greaterThanEqual(p, ubo.ubo.res)) || ubo.ubo.spatial_fast == 0u) {
+    if (any(greaterThanEqual(p, ubo.ubo.res)) || (FAST_KIND == 2 && ubo.ubo.spatial_fast == 0u)) {
         return;
     }
     vec4 color = imageLoad(FAST_RAW_COLOR, p);
     float luma = fireflyLuma(color.rgb);
 
-    if (luma <= 0.0) {
+    if (luma <= 0.0 || (FAST_KIND != 2 && ubo.ubo.restir_spatial == 0u)) {
         imageStore(FAST_FILTERED_COLOR, p, color);
         return;
     }
@@ -84,12 +84,6 @@ void main() {
                 float scale = min(luma, mean + sigma) / luma;
 
                 color.rgb *= scale;
-                // Reflection alpha is precomputed k, not an outlier signal.
-#if FAST_KIND != 2
-                // Visible contributions that are suppressed by firefly rejection
-                // should not retain their unsuppressed confidence importance.
-                color.a *= scale;
-#endif
             }
         }
     }

@@ -2,14 +2,14 @@
 // channel branches or unused diffuse/specular source loads and calculations.
 #if RESTIR_SPECULAR
 #define RESTIR_GATHER reconstructSpecular
-#define RESTIR_LOBE restir_lobe_specular
+#define RESTIR_LOBE restir_specular_fast_filtered
 #define RESTIR_RAY restir_sample_specular
 #define RESTIR_LIGHT temporal_restir_specular
 #define RESTIR_CHANNEL 1
 #define RESTIR_STATS yw
 #else
 #define RESTIR_GATHER reconstructDiffuse
-#define RESTIR_LOBE restir_lobe_diffuse
+#define RESTIR_LOBE restir_diffuse_fast_filtered
 #define RESTIR_RAY restir_sample_diffuse
 #define RESTIR_LIGHT temporal_restir_diffuse
 #define RESTIR_CHANNEL 0
@@ -22,7 +22,7 @@ vec4 RESTIR_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats
 
     gatherDirectConfidence(confidence_sum, imageLoad(restir_confidence, p), RESTIR_CHANNEL, 1.0);
     if (center_ray.w > 0.0) {
-        center_color *= materialResponse(c, center_ray.xyz, f0, RESTIR_SPECULAR != 0);
+        center_color = directLobeColor(center, f0, c.rm.y, RESTIR_SPECULAR != 0);
     } else {
         center_color = vec3(0);
     }
@@ -67,9 +67,6 @@ vec4 RESTIR_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats
         }
         vec4 source = imageLoad(RESTIR_LOBE, q), ray = imageLoad(RESTIR_RAY, q);
 
-        if (source.a <= 0.0) {
-            continue;
-        }
         Surface s = surfaceAt(q);
 #if RESTIR_SPECULAR
         float weight = surfaceWeightSpecular(c, s, alpha, surface_params);
@@ -140,7 +137,7 @@ vec4 RESTIR_GATHER(ivec2 p, Surface c, vec3 f0, mat2 rotation, vec2 center_stats
         // would cancel the newly applied material response for a uniform signal.
         float gain = 2.0 * center_response / max(center_response + source_response, 1e-6);
         float w = weight * gain;
-        vec3 contribution = source.rgb * materialResponse(c, L, f0, RESTIR_SPECULAR != 0) * w;
+        vec3 contribution = directLobeColor(source, f0, c.rm.y, RESTIR_SPECULAR != 0) * w;
 
         if (same_light) {
             same_light_sum += contribution;

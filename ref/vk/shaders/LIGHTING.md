@@ -246,7 +246,8 @@ The graph executes six separate compute passes, in order:
    Mandatory lighting is stored separately. Residual outputs contain the weighted
    unoccluded LTC lobe, the actual visibility-ray direction/distance and separate
    binary visibility, including blocked rays.
-4. `restir_statistics`: compute current 3x3 luminance means and variances
+4. Prepare and firefly-filter both lobes, then use `restir_statistics` to compute
+   current 3x3 luminance means and variances
    for diffuse/specular residual light, excluding mandatory lighting.
 5. `restir_spatial`: reconstruct diffuse/specular lobes and confidence with
    the same weights and normalization using the eight-tap rotated Poisson pattern.
@@ -288,21 +289,24 @@ ReSTIR stages.
 
 With `rt_restir_spatial 1`, residual specular uses LTC for a white metal:
 F0=1, original material roughness, unchanged LTC transform/integral. Thus no
-source-material tint or angular Fresnel is baked into the lobe. Diffuse stores
+source-material tint or angular Fresnel is baked into RGB. Diffuse stores
 its existing geometric LTC integral without ltcDiffuseAmplitude. Both signals
 include the complementary near mask and reservoir W. Binary diffuse/specular
 visibility is stored separately in `temporal_restir_visibility`, including occluded rays.
 
-Reconstruction transfers the sampled endpoint to the receiving pixel. Specular
+Shade stores Schlick k = 1 - (1 - V.H)^5 in alpha for each selected ray.
+Ray distance indicates validity even at k=0. Both gathers use donor k with
+receiver mix(1, F0, k) for specular and 0.96 * (1 - metallic) * k for diffuse.
+The full gather transfers the endpoint for directional compatibility only. Specular
 uses reflection's roughness/distance screen radius, angular Phong spot footprint,
 bounded symmetric response gain and response-weight normalization. These functions
-and constants are shared with reflection. Receiver Fresnel and F0 are applied to
+and constants are shared with reflection. The material factors are applied to
 each contribution separately from gain normalization so they are not canceled.
 Diffuse uses a cosine lobe with the same bounded symmetric gain/normalization,
 a fixed 12-pixel radius, and the receiving material's diffuse transmission factor.
 Diffuse base color remains applied once in the existing compositor.
 
-For each channel, lobes whose current light ID matches the center use a shared
+In the full gather, lobes whose current light ID matches the center use a shared
 visibility estimate. Accumulate unweighted visibility sums and ray counts inside
 1.0, 0.75 and 0.5 of the reconstruction radius, including the center and blocked
 rays. Choose the smallest radius with at least three accepted rays; if none
@@ -341,7 +345,7 @@ Spatial uses exactly the projected a-trous luminance/variance weight expression:
 `w_luma = exp(-abs(mean_center - mean_neighbor)/sigma)`.
 This multiplies the existing spatial surface/lobe weights equally for radiance
 and confidence. Unlike projected's block gradient chain, ReSTIR measures full-resolution
-geometry-weighted 3x3 raw residual statistics and uses this factor in its existing
+geometry-weighted 3x3 firefly-filtered residual statistics and uses this factor in its existing
 Poisson gather. No relighting pass, separate variance reset rule, temporal moments,
 history color clamp or new temporal brightness threshold is added.
 
@@ -454,10 +458,10 @@ The primary transparency signal is composited without temporal history.
 `rt_restir_spatial_fast 1` selects separate eight-tap gathers
 for ReSTIR diffuse, ReSTIR specular and reflection. Diffuse uses
 `rt_restir_diffuse_radius` (default 12); specular and reflection use
-`rt_restir_spatial_fast_radius` (default 7). For reflections this is the upper
-limit of the adaptive projected footprint. Set the fast switch to 0 to use the previous gathers.
+`rt_restir_spatial_fast_radius` (default 7). This caps both adaptive projected
+footprints after applying the direct specular radius scale where applicable. Set the fast switch to 0 to use the previous gathers.
 Each channel has its own prepare pass and packed RGBA32UI image (16 bytes per
-pixel) plus RGBA16F radiance. There is no group-shared cache or group barrier.
+pixel) plus RGBA16F radiance. Prepare shares block samples within each workgroup.
 Inter-pass resource synchronization is handled by the graph as usual.
 
 The first three packed words carry FP16 view depth, dithered oct8 shading normal,
@@ -500,7 +504,9 @@ excluded region near the receiver and always exclude its own block. The existing
 packed depth/normal/roughness gates use the block representative. Sigma is computed
 from block means, deliberately reducing the influence of intra-block outliers.
 Only this auxiliary signal is averaged; the original receiver RGB is uniformly
-scaled. ReSTIR importance alpha is scaled too; reflection alpha is preserved.
+scaled. All three channels preserve k. Both direct gathers consume filtered RGB,
+including mirror fallback. Full mode filters unoccluded RGB before its separate
+visibility estimate. Raw material-shaded ReSTIR bypasses rejection.
 The fast rejection follows prepare and the initial reflection firefly pass;
 reconstruction and its bypass both consume its output, so switching the gather
 does not switch the rejection stages. Other fast channels reject after prepare.

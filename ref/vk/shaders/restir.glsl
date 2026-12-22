@@ -79,6 +79,7 @@ layout(set = 0, binding = 33, std430) readonly buffer Vertices { Vertex a[]; } v
 #endif
 #include "light.glsl"
 #include "direct_light_radius.glsl"
+#include "lighting_lobe.glsl"
 
 // Reservoirs carry a light identity and a persistent vec2 surface sample.
 // Visibility is tested only during final shading, never during candidate selection.
@@ -526,7 +527,6 @@ void main() {
         }
 #else
         // Mandatory direct light is shaded and denoised by the original passes.
-        lobe_diffuse.a = lobe_specular.a = 1.0;
         ltc_white_lobe = ubo.ubo.restir_spatial != 0u;
         ltc_defer_visibility = ltc_white_lobe;
         vec4 dh = imageLoad(temporal_restir_diffuse, pixel), sh = imageLoad(temporal_restir_specular, pixel);
@@ -560,6 +560,9 @@ void main() {
             sample_specular = ltc_visibility_sample;
             visibility.y = ltc_sample_visibility;
         }
+        // Ray distance carries validity. Even k=0 is a valid grazing sample.
+        lobe_diffuse.a = reflectionBaseColorInfluence(V, sample_diffuse.xyz);
+        lobe_specular.a = reflectionBaseColorInfluence(V, sample_specular.xyz);
         vec2 diffuse_probe = unshadowedShading(did, selected_uv.xy, P, N, V, material);
         vec2 specular_probe = same_sample ? diffuse_probe : unshadowedShading(sid, selected_uv.zw, P, N, V, material);
 

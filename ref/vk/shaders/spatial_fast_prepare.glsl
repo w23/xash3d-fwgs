@@ -22,12 +22,8 @@ layout(set=0,binding=6,rgba16f) uniform readonly image2D firefly_filtered_specul
 layout(set=0,binding=4,rgba32f) uniform readonly image2D FAST_RAY;
 layout(set=0,binding=5,rgba16f) uniform readonly image2D FAST_LOBE;
 layout(set=0,binding=6,rgba8) uniform readonly image2D temporal_restir_visibility;
-layout(set=0,binding=7,rgba16f) uniform readonly image2D restir_confidence;
 #endif
 layout(set=0,binding=8,rgba32f) uniform readonly image2D geometry_prev_position;
-#if FAST_KIND == 1
-layout(set=0,binding=9,rgba8) uniform readonly image2D base_color_a;
-#endif
 layout(set=0,binding=20,rgba32ui) uniform writeonly uimage2D FAST_PACK_OUT;
 layout(set=0,binding=21,rgba16f) uniform writeonly image2D FAST_COLOR_OUT;
 
@@ -38,7 +34,7 @@ layout(set=0,binding=22,rgba32ui) uniform writeonly uimage2D FAST_BLOCKS_OUT;
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
 
-    if (ubo.ubo.spatial_fast == 0u) {
+    if (FAST_KIND == 2 && ubo.ubo.spatial_fast == 0u) {
         return;
     }
     bool in_bounds = all(lessThan(p, ubo.ubo.res));
@@ -47,7 +43,7 @@ void main() {
         pos = imageLoad(position_t, p);
     }
     vec3 color = vec3(0);
-    float importance = 0.0;
+    float k = 0.0;
     uvec4 encoded = uvec4(0);
 
     if (pos.w > 0.0) {
@@ -84,16 +80,19 @@ void main() {
         vec4 lobe = imageLoad(firefly_filtered_specular, p);
 
         color = lobe.rgb;
-        importance = lobe.a; // Reflection alpha is k; firefly passes preserve it.
+        k = lobe.a; // Reflection alpha is k; firefly passes preserve it.
         ray.xyz = ray_length > 0.0 ? ray.xyz / ray_length : N;
 #else
         ray_length = ray.w;
         valid = ray.w > 0.0;
         vec4 radiance = imageLoad(FAST_LOBE, p);
 
-        valid = valid && radiance.a > 0.0;
-        color = radiance.rgb * imageLoad(temporal_restir_visibility, p)[FAST_KIND];
-        // Experiment: bypass reservoir confidence for direct-light reconstruction.
+        // Full reconstruction estimates same-light visibility separately.
+        color = radiance.rgb;
+        if (ubo.ubo.spatial_fast != 0u && ubo.ubo.restir_spatial != 0u) {
+            color *= imageLoad(temporal_restir_visibility, p)[FAST_KIND];
+        }
+        k = radiance.a;
         if (!valid) {
             ray.xyz = N;
         }
@@ -108,28 +107,9 @@ void main() {
         float response = spotPhongAligned(max(dot(R, ray.xyz), 0.0), max(alpha, sqrt(1e-5)), cone);
 #endif
 #if FAST_KIND != 2
-        // Importance includes material response but deliberately excludes visibility:
-        // a newly occluded bright light must still invalidate radiance history.
-        if (valid) {
-            vec3 h = ray.xyz + V;
-            float vh = dot(h, h) > 1e-10 ? clamp(dot(V, normalize(h)), 0.0, 1.0) : 0.0;
-            float schlick = spatialPow5(1.0 - vh);
-#if FAST_KIND == 0
-            vec3 material_response = vec3((1.0 - imageLoad(material_rmxx, p).g) * 0.96 * (1.0 - schlick));
-#else
-            vec3 f0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), imageLoad(material_rmxx, p).g);
-            vec3 material_response = dot(h, h) > 1e-10 ? mix(f0, vec3(1), schlick) : vec3(1);
-#endif
-            importance = dot(max(radiance.rgb * material_response, vec3(0)), vec3(0.2126, 0.7152, 0.0722));
-        }
-#endif
-#if FAST_KIND != 2
-        if (!valid) {
+        if (!valid && ubo.ubo.restir_spatial != 0u) {
             color = vec3(0);
         }
-#else
-        // Sky/mirror bypasses still need RGB+k even when the finite-ray
-        // packed representation cannot be used for neighbor reuse.
 #endif
         float depth = abs((ubo.ubo.view * vec4(pos.xyz, 1)).z);
 
@@ -138,7 +118,7 @@ void main() {
     color = clamp(color, vec3(0), vec3(65504));
     if (in_bounds) {
         imageStore(FAST_PACK_OUT, p, encoded);
-        imageStore(FAST_COLOR_OUT, p, vec4(color, clamp(importance, 0.0, 65504.0)));
+        imageStore(FAST_COLOR_OUT, p, vec4(color, clamp(k, 0.0, 65504.0)));
     }
     uint lane = gl_LocalInvocationIndex;
     float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));

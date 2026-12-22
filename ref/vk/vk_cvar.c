@@ -80,7 +80,7 @@ void VK_LoadCvarsAfterInit( void )
 		rt_restir_roughness = gEngine.Cvar_Get("rt_restir_roughness", "0.35", FCVAR_GLCONFIG, "Minimum roughness for specular reservoir selection only (0.05 to 1)");
 		rt_restir_confidence_ratio = gEngine.Cvar_Get("rt_restir_confidence_ratio", "0.3", FCVAR_GLCONFIG, "Reset a direct reservoir when relative brightness change exceeds this fraction; 0.3 allows +/-30 percent (0 to 1000000)");
 		rt_restir_history = gEngine.Cvar_Get("rt_restir_history", "2000", FCVAR_GLCONFIG, "Mean direct reservoir lifetime in updates: random restart probability is 1/value; minimum 1, no hard history cap");
-		rt_restir_spatial_fast_radius = gEngine.Cvar_Get("rt_restir_spatial_fast_radius", "7", FCVAR_GLCONFIG, "Fast specular radius and adaptive reflection radius limit in pixels; diffuse uses rt_restir_diffuse_radius");
+		rt_restir_spatial_fast_radius = gEngine.Cvar_Get("rt_restir_spatial_fast_radius", "7", FCVAR_GLCONFIG, "Fast adaptive direct specular and reflection radius limit in pixels; diffuse uses rt_restir_diffuse_radius");
 		rt_restir_permutation = gEngine.Cvar_Get("rt_restir_permutation", "0", FCVAR_GLCONFIG, "Enable XOR-3 donor permutation for all ReSTIR reservoir channels");
 		rt_restir_poisson_temporal = gEngine.Cvar_Get("rt_restir_poisson_temporal", "1", FCVAR_GLCONFIG, "Vary spatial Poisson rotation across frames; 0 keeps a stable per-pixel angle");
 		rt_restir_spatial_fast_bilateral = gEngine.Cvar_Get("rt_restir_spatial_fast_bilateral", "1", FCVAR_GLCONFIG, "Post-spatial 5x5 bilateral filter using packed surface gates");

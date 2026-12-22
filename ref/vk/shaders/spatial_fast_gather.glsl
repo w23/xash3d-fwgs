@@ -9,10 +9,8 @@
 #include "spatial_lobe_common.glsl"
 #include "spatial_fast_pack.glsl"
 #include "reflection_temporal_config.glsl"
-#if FAST_KIND == 2
 #include "reflection_lobe.glsl"
 #include "reflection_spatial_config.glsl"
-#endif
 #include "direct_variance_weight.glsl"
 #include "direct_temporal_confidence.glsl"
 layout(local_size_x=8,local_size_y=8) in;
@@ -25,28 +23,7 @@ layout(set=0,binding=4,rgba8) uniform readonly image2D base_color_a;
 layout(set=0,binding=5,rgba32f) uniform readonly image2D restir_luma_stats;
 layout(set=0,binding=12,rgba16f) uniform readonly image2D restir_confidence;
 #endif
-#if FAST_KIND == 1
-layout(set=0,binding=6,rgba16f) uniform readonly image2D restir_lobe_specular;
-layout(set=0,binding=7,rgba32f) uniform readonly image2D restir_sample_specular;
-layout(set=0,binding=8,rgba8) uniform readonly image2D temporal_restir_visibility;
-layout(set=0,binding=9,rgba32f) uniform readonly image2D position_t;
-layout(set=0,binding=10,rgba16f) uniform readonly image2D normals_gs;
-layout(set=0,binding=11,rgba32f) uniform readonly image2D geometry_prev_position;
-#include "primary_view.glsl"
-#endif
 layout(set=0,binding=20,rgba16f) uniform writeonly image2D FAST_RESULT;
-
-vec3 fastMaterial(vec3 N, vec3 R, vec3 L, vec3 f0, float metal) {
-    vec3 V = reflect(-R, N);
-    vec3 h = L + V;
-    float vh = dot(h, h) > 1e-10 ? clamp(dot(V, normalize(h)), 0.0, 1.0) : 0.0;
-    float f = spatialPow5(1.0 - vh);
-#if FAST_KIND == 0
-    return vec3((1.0 - metal) * 0.96 * (1.0 - f));
-#else
-    return mix(f0, vec3(1), f);
-#endif
-}
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -88,30 +65,6 @@ void main() {
         return;
     }
 #endif
-#if FAST_KIND == 1
-    if (imageLoad(material_rmxx, p).r < 0.004 || !fastValid(c) || ((c.y >> 23) & 255u) == 0u) {
-        vec4 ray = imageLoad(restir_sample_specular, p);
-        vec3 result = vec3(0);
-
-        if (ray.w > 0.0) {
-            vec3 position = imageLoad(position_t, p).xyz;
-            vec3 normal = normalDecode(imageLoad(normals_gs, p).zw);
-            float view_code = imageLoad(geometry_prev_position, p).w;
-            vec3 view = primaryView(view_code, normalize(ubo.ubo.inv_view[3].xyz - position));
-
-            if (dot(normal, view) < 0.0) {
-                normal = -normal;
-            }
-            vec2 material = imageLoad(material_rmxx, p).rg;
-            vec3 F0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), material.y);
-            vec3 fresnel = dot(ray.xyz + view, ray.xyz + view) > 1e-10 ? spotFresnel(view, ray.xyz, F0) : vec3(1);
-
-            result = imageLoad(restir_lobe_specular, p).rgb * imageLoad(temporal_restir_visibility, p).y * fresnel;
-        }
-        imageStore(FAST_RESULT, p, vec4(clamp(result, vec3(0), vec3(65504)), imageLoad(restir_confidence, p).y));
-        return;
-    }
-#endif
     vec3 N = fastUnoct(c.x >> 16), R = fastUnoct(c.z);
     float alpha = fastRough(c) * fastRough(c);
 #if FAST_KIND == 2
@@ -124,7 +77,13 @@ void main() {
 #if FAST_KIND == 2
     vec3 sum = reflectionLobeColor(center_color, receiver_f0);
 #else
-    vec3 sum = center_color.rgb * fastMaterial(N, R, fastUnoct(c.y), f0, rm.y);
+    vec3 sum = directLobeColor(center_color, f0, rm.y, FAST_KIND == 1);
+#if FAST_KIND == 1
+    if (rm.x < 0.004 || !fastValid(c) || ((c.y >> 23) & 255u) == 0u) {
+        imageStore(FAST_RESULT, p, vec4(sum, imageLoad(restir_confidence, p).y));
+        return;
+    }
+#endif
 #endif
     float total = 1.0;
 #if FAST_KIND != 2
@@ -141,14 +100,16 @@ void main() {
 #endif
 #if FAST_KIND == 0
     float radius = ubo.ubo.restir_diffuse_radius;
-#elif FAST_KIND == 2
+#else
     // Project the reflection footprint; the user radius remains an upper limit.
     float pixels_per_world = abs(ubo.ubo.proj[1][1]) * float(ubo.ubo.res.y) / (2.0 * max(depth, 1e-5));
-    float min_radius = RECON_MIN_RADIUS * smoothstep(0.004, 0.15, original_roughness);
-    float radius = min(clamp(2.0 * rm.x * rm.x * uintBitsToFloat(c.w) * pixels_per_world,
-                             min_radius, RECON_MAX_RADIUS), ubo.ubo.spatial_fast_radius);
-#else
-    float radius = ubo.ubo.spatial_fast_radius;
+    float min_radius = RECON_MIN_RADIUS * smoothstep(0.004, 0.15, rm.x);
+    float radius = clamp(2.0 * rm.x * rm.x * uintBitsToFloat(c.w) * pixels_per_world,
+                         min_radius, RECON_MAX_RADIUS);
+#if FAST_KIND == 1
+    radius *= ubo.ubo.restir_specular_radius_scale;
+#endif
+    radius = min(radius, ubo.ubo.spatial_fast_radius);
 #endif
     enabled = enabled && radius >= 1.0;
 #if FAST_KIND == 2
@@ -209,7 +170,7 @@ void main() {
                 continue;
             }
             vec3 L = fastUnoct(s.y);
-#if FAST_KIND == 2
+#if FAST_KIND != 0
             if (dot(N, L) <= 0.0) {
                 continue;
             }
@@ -233,7 +194,7 @@ void main() {
             // denominator equally; no second BRDF, PDF, or Fresnel weight.
             sum += reflectionLobeColor(source_color, receiver_f0) * w;
 #else
-            sum += source_color.rgb * fastMaterial(N, R, L, f0, rm.y) * w;
+            sum += directLobeColor(source_color, f0, rm.y, FAST_KIND == 1) * w;
 #endif
 #if FAST_KIND != 2
             gatherDirectConfidence(confidence, imageLoad(restir_confidence, q), FAST_KIND, w);
