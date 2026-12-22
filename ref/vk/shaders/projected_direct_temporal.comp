@@ -1,0 +1,120 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "utils.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 2, rgba16f) uniform readonly image2D normals_gs;
+layout(set = 0, binding = 3, rgba32f) uniform readonly image2D geometry_prev_position;
+layout(set = 0, binding = 4, rgba32f) uniform readonly image2D prev_position_t;
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D prev_normals_gs;
+layout(set = 0, binding = 6, rgba32f) uniform readonly image2D projected_donor;
+layout(set = 0, binding = 7, rgba16f) uniform readonly image2D projected_confidence;
+layout(set = 0, binding = 8, rgba16f) uniform readonly image2D prev_temporal_projected_diffuse;
+layout(set = 0, binding = 9, rgba16f) uniform readonly image2D prev_temporal_projected_specular;
+layout(set = 0, binding = 14, rgba16f) uniform writeonly image2D out_temporal_projected_diffuse;
+layout(set = 0, binding = 15, rgba16f) uniform writeonly image2D out_temporal_projected_specular;
+layout(set = 0, binding = 16, rgba32f) uniform writeonly image2D out_projected_raw_history;
+
+#include "projected_direct_common.glsl"
+#include "projected_direct_history.glsl"
+#include "projected_direct_reprojection.glsl"
+#include "projected_direct_guidance.glsl"
+#include "projected_direct_raw.glsl"
+
+const float PROJECTED_MAX_HISTORY = 64.0;
+
+vec2 upsampleProjectedConfidence(ivec2 pixel) {
+    const float block_center = float(PROJECTED_BLOCK_SIZE - 1) * 0.5;
+    const vec2 block_position = (vec2(pixel) - block_center) / float(PROJECTED_BLOCK_SIZE);
+    ivec2 taps[4];
+    float weights[4];
+
+    buildReprojectionFootprint2x2(block_position, taps, weights);
+    const ivec2 extent = projectedBlockExtent();
+    const ProjectedSurface center = projectedSurface(pixel);
+    vec2 confidence = vec2(0);
+    float total = 0.0;
+
+    for (int i = 0; i < 4; ++i) {
+        const ivec2 tap = taps[i];
+
+        if (weights[i] <= 0.0 || !projectedInside(tap, extent)) {
+            continue;
+        }
+        const float weight = weights[i] * projectedSurfaceWeight(center, projectedBlockGuide(tap));
+
+        if (weight < 1e-4) {
+            continue;
+        }
+        confidence += weight * imageLoad(projected_confidence, tap).rg;
+        total += weight;
+    }
+    return total > 0.0 ? clamp(confidence / total, 0.0, 1.0) : vec2(1);
+}
+
+#include "direct_temporal_accumulation.glsl"
+
+void main() {
+    if (!projectedDirectEnabled()) {
+        return;
+    }
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+
+    if (!projectedInside(pixel, ubo.ubo.res)) {
+        return;
+    }
+    vec3 diffuse, specular;
+
+    projectedRawDirect(pixel, diffuse, specular);
+    // Raw luminance occupies RG, with frame metadata in BA at two reserved texels.
+    vec2 metadata = vec2(0);
+
+    if (pixel == PROJECTED_FRAME_TEXEL) {
+        metadata = packProjectedHistoryUint(ubo.ubo.frame_counter) + vec2(0, 1);
+    }
+    if (pixel == PROJECTED_SEED_TEXEL) {
+        metadata = packProjectedHistoryUint(ubo.ubo.random_seed);
+    }
+    imageStore(out_projected_raw_history, pixel,
+               vec4(projectedLuminance(diffuse), projectedLuminance(specular), metadata));
+
+    const bool hit = imageLoad(position_t, pixel).w > 0.0;
+    vec4 filtered_diffuse = vec4(projectedHalfRadiance(diffuse), hit ? 1 : 0);
+    vec4 filtered_specular = vec4(projectedHalfRadiance(specular), hit ? 1 : 0);
+    ivec2 taps[4];
+    float weights[4];
+
+    if (hit && projectedHistoryValid() && projectedHistoryFootprint(pixel, taps, weights)) {
+        vec4 history_diffuse = vec4(0), history_specular = vec4(0);
+        float total = 0.0;
+
+        for (int i = 0; i < 4; ++i) {
+            if (weights[i] <= 0.0) {
+                continue;
+            }
+            const vec4 d = imageLoad(prev_temporal_projected_diffuse, taps[i]);
+            const vec4 s = imageLoad(prev_temporal_projected_specular, taps[i]);
+
+            if (!(d.a >= 1.0 && s.a >= 1.0)) {
+                continue;
+            }
+            history_diffuse += weights[i] * d;
+            history_specular += weights[i] * s;
+            total += weights[i];
+        }
+        if (total > 0.0) {
+            const vec2 confidence = upsampleProjectedConfidence(pixel);
+
+            filtered_diffuse = accumulateProjectedDirect(filtered_diffuse.rgb, history_diffuse / total, confidence.x);
+            filtered_specular =
+                accumulateProjectedDirect(filtered_specular.rgb, history_specular / total, confidence.y);
+        }
+    }
+    imageStore(out_temporal_projected_diffuse, pixel, filtered_diffuse);
+    imageStore(out_temporal_projected_specular, pixel, filtered_specular);
+}

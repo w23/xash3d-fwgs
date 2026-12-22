@@ -1,0 +1,7 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define LC_CACHE_BOUNCE_INPUT_SH1 lc_bounce_b_sh1
+#define LC_CACHE_BOUNCE_INPUT_SH2 lc_bounce_b_sh2
+#define LC_CACHE_BOUNCE_OUTPUT_SH1 out_lc_bounce_a_sh1
+#define LC_CACHE_BOUNCE_OUTPUT_SH2 out_lc_bounce_a_sh2
+#include "lc_bounce_cache_transfer.glsl"

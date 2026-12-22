@@ -1,0 +1,74 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "utils.glsl"
+#include "noise.glsl"
+#include "color_spaces.glsl"
+#include "brdf.glsl"
+#include "primary_view.glsl"
+#include "spatial_lobe_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 2, rgba16f) uniform readonly image2D normals_gs;
+layout(set = 0, binding = 3, rgba32f) uniform readonly image2D geometry_prev_position;
+layout(set = 0, binding = 4, rgba8) uniform readonly image2D material_rmxx;
+layout(set = 0, binding = 5, rgba8) uniform readonly image2D base_color_a;
+layout(set = 0, binding = 6, rgba16f) uniform readonly image2D restir_diffuse_fast_filtered;
+layout(set = 0, binding = 7, rgba16f) uniform readonly image2D restir_specular_fast_filtered;
+layout(set = 0, binding = 10, rgba8) uniform readonly image2D temporal_restir_visibility;
+layout(set = 0, binding = 20, rgba32f) uniform writeonly image2D out_restir_luma_stats;
+#include "restir_material.glsl"
+#include "projected_direct_common.glsl"
+#include "projected_direct_surface.glsl"
+
+vec2 rawLuminance(ivec2 p) {
+    Surface s = surfaceAt(p);
+    vec3 f0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), s.rm.y);
+    vec4 d = imageLoad(restir_diffuse_fast_filtered, p);
+    vec4 r = imageLoad(restir_specular_fast_filtered, p);
+    vec2 visibility = ubo.ubo.spatial_fast != 0u ? vec2(1) : imageLoad(temporal_restir_visibility, p).xy;
+    vec3 diffuse = directLobeColor(d, f0, s.rm.y, false) * visibility.x;
+    vec3 specular = directLobeColor(r, f0, s.rm.y, true) * visibility.y;
+    return vec2(luminance(diffuse), luminance(specular));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+
+    if (!projectedInside(p, ubo.ubo.res)) {
+        return;
+    }
+    vec2 sum = vec2(0), squares = vec2(0);
+    float count = 0.0;
+
+    if (ubo.ubo.restir_spatial != 0u && imageLoad(position_t, p).w > 0.0) {
+        ProjectedSurface center = projectedSurface(p);
+
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                ivec2 q = p + ivec2(x, y);
+
+                if (!projectedInside(q, ubo.ubo.res)) {
+                    continue;
+                }
+                float w = projectedSurfaceWeight(center, projectedSurface(q));
+
+                if (w <= 0.0) {
+                    continue;
+                }
+                vec2 luma = rawLuminance(q);
+
+                sum += w * luma;
+                squares += w * luma * luma;
+                count += w;
+            }
+        }
+    }
+    vec2 mean = sum / max(count, 1e-6);
+    vec2 variance = max(squares / max(count, 1e-6) - mean * mean, vec2(0));
+
+    imageStore(out_restir_luma_stats, p, vec4(mean, variance));
+}

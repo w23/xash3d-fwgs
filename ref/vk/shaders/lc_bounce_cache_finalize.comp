@@ -1,0 +1,75 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+
+layout(set = 0, binding = 2) uniform UBO { UniformBuffer ubo; } ubo;
+#include "lc_bounce_cache_config.glsl"
+#include "lightcache_dispatch.glsl"
+#include "spherical_harmonics.glsl"
+
+layout(set = 0, binding = 10, rgba16f) uniform readonly image2D lc_direct_sh1;
+layout(set = 0, binding = 11, rgba16f) uniform readonly image2D lc_direct_sh2;
+layout(set = 0, binding = 12, rgba16f) uniform readonly image2D lc_bounce_b_sh1;
+layout(set = 0, binding = 13, rgba16f) uniform readonly image2D lc_bounce_b_sh2;
+layout(set = 0, binding = 14, rgba16f) uniform writeonly image2D out_lc_sh1;
+layout(set = 0, binding = 15, rgba16f) uniform writeonly image2D out_lc_sh2;
+
+#if LC_CACHE_BOUNCE_TEMPORAL || LC_CACHE_BOUNCE_REPROJECT_HITS
+#include "lc_bounce_cache_history.glsl"
+layout(set = 0, binding = 21, r32f) uniform writeonly image2D out_lc_bounce_history_stamp;
+#endif
+
+#if LC_CACHE_BOUNCE_TEMPORAL
+#include "gi_direct_history.glsl"
+layout(set = 0, binding = 16, rgba16f) uniform readonly image2D prev_lc_bounce_history_sh1;
+layout(set = 0, binding = 17, rgba16f) uniform readonly image2D prev_lc_bounce_history_sh2;
+layout(set = 0, binding = 18, r32f) uniform readonly image2D prev_lc_bounce_history_stamp;
+layout(set = 0, binding = 19, rgba16f) uniform writeonly image2D out_lc_bounce_history_sh1;
+layout(set = 0, binding = 20, rgba16f) uniform writeonly image2D out_lc_bounce_history_sh2;
+#endif
+
+void updatePixel(ivec2 pix) {
+    vec4 bounce = imageLoad(lc_bounce_b_sh2, pix);
+    SH indirect = SH(imageLoad(lc_bounce_b_sh1, pix), bounce.xy);
+    SH lighting = SH(imageLoad(lc_direct_sh1, pix), imageLoad(lc_direct_sh2, pix).xy);
+
+#if LC_CACHE_BOUNCE_TEMPORAL || LC_CACHE_BOUNCE_REPROJECT_HITS
+    bool valid = lightcacheValidPixel(pix) && !lightcacheUpdateDisabled();
+    float stamp = valid ? float((ubo.ubo.frame_counter & 65535u) + 1u) : 0.0;
+
+    imageStore(out_lc_bounce_history_stamp, pix, vec4(stamp));
+#endif
+
+#if LC_CACHE_BOUNCE_TEMPORAL
+    float direct_luma = 0.0;
+
+    if (valid) {
+        vec3 position, normal;
+
+        lightcacheSurface(lightcacheIndex(pix), position, normal);
+        vec3 direct = project_SH_irradiance(lighting, normal) / 6.28318530718;
+
+        direct_luma = min(dot(direct, vec3(0.2126, 0.7152, 0.0722)), 65504.0);
+        float previous_stamp = imageLoad(prev_lc_bounce_history_stamp, pix).x;
+
+        if (lcCacheBounceHistoryValid(previous_stamp)) {
+            vec4 previous = imageLoad(prev_lc_bounce_history_sh2, pix);
+            float confidence = directHistoryConfidence(direct_luma, previous.z);
+            float history_weight = (1.0 - LC_CACHE_BOUNCE_CURRENT_WEIGHT) * confidence;
+            SH history = SH(imageLoad(prev_lc_bounce_history_sh1, pix), previous.xy);
+
+            indirect = mix_SH(indirect, history, history_weight);
+        }
+    }
+
+    imageStore(out_lc_bounce_history_sh1, pix, indirect.shY);
+    imageStore(out_lc_bounce_history_sh2, pix, vec4(indirect.CoCg, direct_luma, 0));
+#endif
+
+    accumulate_SH(lighting, indirect, 1.0);
+    imageStore(out_lc_sh1, pix, clamp(lighting.shY, vec4(-65504), vec4(65504)));
+    imageStore(out_lc_sh2, pix, vec4(clamp(lighting.CoCg, vec2(-65504), vec2(65504)), 0, bounce.w));
+}

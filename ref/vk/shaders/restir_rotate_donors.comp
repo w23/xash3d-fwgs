@@ -1,0 +1,62 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "utils.glsl"
+#include "noise.glsl"
+#include "restir_permutation_config.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set=0,binding=1,rgba32f) uniform readonly image2D lc_path_reproject_shuffled;
+layout(set=0,binding=2,rgba16f) uniform readonly image2D prev_normals_gs;
+layout(set=0,binding=20,rgba32f) uniform writeonly image2D out_restir_reproject_rotated;
+
+bool inside(ivec2 p) {
+    return all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ubo.ubo.res));
+}
+
+ivec2 permutedDonor(ivec2 source, ivec2 offset, bool specular) {
+    if (!inside(source)) {
+        return source;
+    }
+    // RTXDI ApplyPermutationSampling: a shifted 4x4 XOR involution.
+    // The offset is uniform across the image, so valid donor identities remain
+    // a permutation, not independent random neighbor picks.
+    ivec2 target = ((source + offset) ^ ivec2(3)) - offset;
+
+    if (!inside(target)) {
+        return source;
+    }
+    if (specular) {
+        vec3 a = normalDecode(imageLoad(prev_normals_gs, source).zw);
+        vec3 b = normalDecode(imageLoad(prev_normals_gs, target).zw);
+        // Both directions use the same test. Rejecting only one side would
+        // duplicate a donor instead of exchanging a pair.
+        if (dot(a, b) < RESTIR_PERMUTATION_SPECULAR_NORMAL_MIN_DOT) {
+            return source;
+        }
+    }
+    return target;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+
+    if (!inside(p)) {
+        return;
+    }
+    vec4 shuffled = imageLoad(lc_path_reproject_shuffled, p);
+
+    if ((ubo.ubo.spatial_sampling_flags & 1u) == 0u) {
+        imageStore(out_restir_reproject_rotated, p, shuffled);
+        return;
+    }
+    ivec4 sources = ivec4(shuffled);
+    uint uniform_random = xxhash32(uvec2(ubo.ubo.random_seed, ubo.ubo.frame_counter));
+    ivec2 offset = ivec2(int(uniform_random & 3u), int((uniform_random >> 2) & 3u));
+
+    sources.xy = permutedDonor(sources.xy, offset, false);
+    sources.zw = permutedDonor(sources.zw, offset, true);
+    imageStore(out_restir_reproject_rotated, p, vec4(sources));
+}

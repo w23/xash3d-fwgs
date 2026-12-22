@@ -1,0 +1,70 @@
+#version 460
+#include "utils.glsl"
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 2, rgba16f) uniform readonly image2D normals_gs;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D out_heitz_direct_diffuse;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D out_heitz_direct_specular;
+#include "heitz_shadow_vertical.glsl"
+#include "heitz_shadow_temporal.glsl"
+
+void main() {
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_PROJECTED_SAMPLING) != 0u) {
+        return;
+    }
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy), res = ubo.ubo.res;
+
+    if (!heitzInside(p, res)) {
+        return;
+    }
+
+    const vec4 center = imageLoad(position_t, p);
+    const vec3 normal = normalDecode(imageLoad(normals_gs, p).xy);
+    HeitzShadowPair diffuse, specular;
+
+    heitzSpatialShadow(p, res, center, normal, diffuse, specular);
+
+    const bool temporal = center.w > 0.0 && (ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_REPROJECTION) == 0u &&
+                          heitzValidShadowPair(diffuse) && heitzValidShadowPair(specular);
+    if (temporal) {
+        vec2 age = vec2(1.0);
+
+        heitzReprojectShadow(p, res, center, normal, diffuse, specular, age);
+        // Store a power encoding for half-float range. History blending itself is linear.
+        const float frame = heitzHistoryFrame(ubo.ubo.frame_counter);
+
+        imageStore(out_temporal_heitz_sd, p, vec4(heitzFilterEncode(diffuse.shadowed), age.x));
+        imageStore(out_temporal_heitz_ud, p, vec4(heitzFilterEncode(diffuse.unshadowed), frame));
+        imageStore(out_temporal_heitz_ss, p, vec4(heitzFilterEncode(specular.shadowed), age.y));
+        imageStore(out_temporal_heitz_us, p, vec4(heitzFilterEncode(specular.unshadowed), 0.0));
+    } else {
+        // The frame stamp invalidates the whole pair at this pixel.
+        imageStore(out_temporal_heitz_ud, p, vec4(0.0));
+    }
+
+    vec3 resolved_diffuse = heitzRatio(diffuse.shadowed, diffuse.unshadowed);
+    vec3 resolved_specular = heitzRatio(specular.shadowed, specular.unshadowed);
+
+    const bool debug_shadow = ubo.ubo.debug_display_only == DEBUG_DISPLAY_SHADOW_DIFF ||
+                              ubo.ubo.debug_display_only == DEBUG_DISPLAY_SHADOW_SPEC;
+    if (!debug_shadow) {
+        resolved_diffuse *=
+            imageLoad(heitz_poly_analytic_diffuse, p).rgb + imageLoad(heitz_point_analytic_diffuse, p).rgb;
+        resolved_specular *=
+            imageLoad(heitz_poly_analytic_specular, p).rgb + imageLoad(heitz_point_analytic_specular, p).rgb;
+    }
+    vec2 debug_sigma = vec2(0.0);
+
+    if (ubo.ubo.debug_display_only == DEBUG_DISPLAY_SHADOW_SIGMA_DIFF ||
+        ubo.ubo.debug_display_only == DEBUG_DISPLAY_SHADOW_SIGMA_SPEC) {
+        debug_sigma = imageLoad(heitz_noise_blurred, p).zw;
+    }
+
+    // Carry the diagnostic in the resolved outputs so the noise map ends here.
+    imageStore(out_heitz_direct_diffuse, p, vec4(resolved_diffuse, debug_sigma.x));
+    imageStore(out_heitz_direct_specular, p, vec4(resolved_specular, debug_sigma.y));
+}

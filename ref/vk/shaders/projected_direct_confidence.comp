@@ -1,0 +1,58 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "utils.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 2, rgba16f) uniform readonly image2D normals_gs;
+layout(set = 0, binding = 3, rgba32f) uniform readonly image2D projected_donor;
+layout(set = 0, binding = 4, rgba32f) uniform readonly image2D projected_gradient_b;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D out_projected_confidence;
+
+#include "projected_direct_common.glsl"
+#include "projected_direct_history.glsl"
+#include "projected_direct_guidance.glsl"
+#include "direct_temporal_confidence.glsl"
+
+vec2 projectedChange(ivec2 block) {
+    const vec4 gradient = imageLoad(projected_gradient_b, block);
+
+    return 1.0 - directTemporalConfidence(gradient.xy, gradient.zw);
+}
+
+void main() {
+    if (!projectedDirectEnabled()) {
+        return;
+    }
+    const ivec2 block = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 extent = projectedBlockExtent();
+
+    if (!projectedInside(block, extent) || !projectedHistoryValid()) {
+        return;
+    }
+    const ProjectedSurface center = projectedBlockGuide(block);
+    vec2 change = projectedChange(block);
+
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) {
+                continue;
+            }
+            const ivec2 tap = block + ivec2(x, y);
+
+            if (!projectedInside(tap, extent)) {
+                continue;
+            }
+            const float weight = projectedSurfaceWeight(center, projectedBlockGuide(tap));
+
+            if (weight > 1e-4) {
+                change = max(change, weight * projectedChange(tap));
+            }
+        }
+    }
+    imageStore(out_projected_confidence, block, vec4(1.0 - change, 0, 0));
+}

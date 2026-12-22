@@ -1,0 +1,8 @@
+#version 460
+#define FAST_KIND 0
+#define FAST_RAY restir_sample_diffuse
+#define FAST_LOBE restir_lobe_diffuse
+#define FAST_PACK_OUT out_restir_diffuse_fast_packed
+#define FAST_COLOR_OUT out_restir_diffuse_fast_color
+#define FAST_BLOCKS_OUT out_restir_diffuse_fast_firefly_blocks
+#include "spatial_fast_prepare.glsl"

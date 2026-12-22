@@ -1,0 +1,6 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define LIGHT_POINT 1
+#define PROJECTED_DIFFUSE_OUTPUT out_projected_point_diffuse
+#define PROJECTED_SPECULAR_OUTPUT out_projected_point_specular
+#include "projected_direct_light.glsl"

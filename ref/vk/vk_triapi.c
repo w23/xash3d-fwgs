@@ -89,6 +89,7 @@ void TriBegin( int primitive_mode ) {
 
 	if (!g_triapi.initialized) {
 		Vector4Set(ve->color, 255, 255, 255, 255);
+		ve->tangent[3] = 1.f;
 		g_triapi.initialized = true;
 	}
 

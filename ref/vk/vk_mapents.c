@@ -8,6 +8,7 @@
 #include "xash3d_mathlib.h"
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 
 #define LOG_MODULE patch
 
@@ -140,6 +141,8 @@ static unsigned parseEntPropClassname(const char* value, class_name_e *out, unsi
 		*out = LightEnvironment;
 	} else if (Q_strcmp(value, "worldspawn") == 0) {
 		*out = Worldspawn;
+	} else if (Q_strcmp(value, "xvk_fog_volume") == 0) {
+		*out = Xvk_FogVolume;
 	} else if (Q_strncmp(value, "func_", 5) == 0) {
 		*out = FuncAny;
 	} else {
@@ -674,10 +677,78 @@ static void addSmoothingGroup(const entity_props_t *props) {
 	g->count = count;
 }
 
+typedef struct {
+	vec3_t mins, maxs, albedo;
+	float density, anisotropy, radius, fade;
+	unsigned bounds;
+	qboolean invalid;
+} fog_volume_props_t;
+
+static void readFogVolumeProp(fog_volume_props_t *v, const char *key, const char *value) {
+	int parsed = 1;
+	if (!Q_strcmp(key, "mins")) {
+		parsed = parseEntPropVec3(value, &v->mins, 1);
+		v->bounds |= 1;
+	} else if (!Q_strcmp(key, "maxs")) {
+		parsed = parseEntPropVec3(value, &v->maxs, 1);
+		v->bounds |= 2;
+	} else if (!Q_strcmp(key, "radius")) {
+		parsed = parseEntPropFloat(value, &v->radius, 1);
+		v->bounds |= 4;
+	} else if (!Q_strcmp(key, "albedo") || !Q_strcmp(key, "color")) {
+		parsed = parseEntPropVec3(value, &v->albedo, 1);
+	} else if (!Q_strcmp(key, "density")) {
+		parsed = parseEntPropFloat(value, &v->density, 1);
+	} else if (!Q_strcmp(key, "anisotropy")) {
+		parsed = parseEntPropFloat(value, &v->anisotropy, 1);
+	} else if (!Q_strcmp(key, "fade")) {
+		parsed = parseEntPropFloat(value, &v->fade, 1);
+	}
+	if (!parsed) v->invalid = true;
+}
+
+static void addFogVolume(const entity_props_t *props, const fog_volume_props_t *v) {
+	vec3_t mins, maxs;
+	VectorCopy(v->mins, mins);
+	VectorCopy(v->maxs, maxs);
+	if (v->bounds == 4) {
+		for (int i = 0; i < 3; ++i) { mins[i] = -v->radius; maxs[i] = v->radius; }
+	}
+	qboolean valid = !v->invalid && ((v->bounds & 3) == 3 || v->bounds == 4) && isfinite(v->density) && v->density >= 0.f &&
+		v->density <= 1.f && isfinite(v->anisotropy) && fabsf(v->anisotropy) <= 0.95f &&
+		isfinite(v->fade) && v->fade >= 0.f && v->fade <= 1000000.f;
+	if (v->bounds & 4) valid = valid && isfinite(v->radius) && v->radius >= 0.01f && v->radius <= 1000000.f;
+	for (int i = 0; i < 3; ++i) {
+		valid = valid && isfinite(props->origin[i]) && isfinite(mins[i]) && isfinite(maxs[i]) &&
+			mins[i] < maxs[i] && isfinite(v->albedo[i]) && v->albedo[i] >= 0.f && v->albedo[i] <= 1.f &&
+			isfinite(props->origin[i] + mins[i]) && isfinite(props->origin[i] + maxs[i]);
+	}
+	if (!valid) {
+		ERR("Invalid xvk_fog_volume: require mins < maxs or radius 0.01..1000000, density 0..1, linear color/albedo 0..1, anisotropy -0.95..0.95");
+		return;
+	}
+	if (g_map_entities.fog_volume_count == MAX_MAP_FOG_VOLUMES) {
+		ERR("Too many fog volumes (maximum %d)", MAX_MAP_FOG_VOLUMES);
+		return;
+	}
+	const int index = g_map_entities.fog_volume_count++;
+	VectorAdd(props->origin, mins, g_map_entities.fog_volumes[index].mins);
+	VectorAdd(props->origin, maxs, g_map_entities.fog_volumes[index].maxs);
+	VectorCopy(v->albedo, g_map_entities.fog_volumes[index].albedo);
+	g_map_entities.fog_volumes[index].density = v->density;
+	g_map_entities.fog_volumes[index].anisotropy = v->anisotropy;
+	g_map_entities.fog_volumes[index].fade = v->fade;
+	DEBUG("Added fog volume %d: mins=(%g %g %g) maxs=(%g %g %g) density=%g color=(%g %g %g) anisotropy=%g",
+		index, g_map_entities.fog_volumes[index].mins[0], g_map_entities.fog_volumes[index].mins[1], g_map_entities.fog_volumes[index].mins[2],
+		g_map_entities.fog_volumes[index].maxs[0], g_map_entities.fog_volumes[index].maxs[1], g_map_entities.fog_volumes[index].maxs[2],
+		v->density, v->albedo[0], v->albedo[1], v->albedo[2], v->anisotropy);
+}
+
 static void parseEntities( char *string, qboolean is_patch ) {
 	unsigned have_fields = 0;
 	int props_count = 0;
 	entity_props_t values;
+	fog_volume_props_t volume = {0};
 	char *pos = string;
 	//DEBUG("ENTITIES: %s", pos);
 	for (;;) {
@@ -692,6 +763,7 @@ static void parseEntities( char *string, qboolean is_patch ) {
 		if (key[0] == '{') {
 			have_fields = None;
 			values = (entity_props_t){0};
+			volume = (fog_volume_props_t){ .albedo = {0.95f, 0.95f, 0.95f}, .density = 0.0002f, .anisotropy = 0.2f };
 			props_count = 0;
 			g_map_entities.refs[g_map_entities.entity_count] = (xvk_mapent_ref_t){
 				.class = Unknown,
@@ -703,6 +775,9 @@ static void parseEntities( char *string, qboolean is_patch ) {
 			if ((have_fields & target_fields) == target_fields)
 				addTargetEntity( &values );
 			switch (values.classname) {
+				case Xvk_FogVolume:
+					addFogVolume(&values, &volume);
+					break;
 				case Light:
 				case LightSpot:
 				case LightEnvironment:
@@ -775,6 +850,7 @@ static void parseEntities( char *string, qboolean is_patch ) {
 		} else
 		ENT_PROP_LIST(READ_FIELD)
 		{
+			readFogVolumeProp(&volume, key, value);
 			//DEBUG("Unknown field %s with value %s", key, value);
 		}
 		++props_count;
@@ -861,6 +937,7 @@ void XVK_ParseMapEntities( void ) {
 	ASSERT(map);
 
 	g_map_entities.num_targets = 0;
+	g_map_entities.fog_volume_count = 0;
 	g_map_entities.num_lights = 0;
 	g_map_entities.single_environment_index = NoEnvironmentLights;
 	g_map_entities.entity_count = 0;

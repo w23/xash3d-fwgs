@@ -213,7 +213,8 @@ static int makeImageBarrier(VkImageMemoryBarrier2* out_imb, const r_vkcombuf_bar
 	r_vk_image_t *const img = imgbar->image;
 	const int is_write = (imgbar->access & ACCESS_WRITE_BITS) != 0;
 	const int is_read = (imgbar->access & ACCESS_READ_BITS) != 0;
-	const VkImageLayout old_layout = (!is_read) ? VK_IMAGE_LAYOUT_UNDEFINED : img->sync.layout;
+	// Writes may cover only one part of a shared image (e.g. the lightcache atlas).
+	const VkImageLayout old_layout = img->sync.layout;
 	const int is_layout_transfer = imgbar->layout != old_layout;
 	ASSERT((imgbar->access & ~(ACCESS_KNOWN_BITS)) == 0);
 
@@ -238,21 +239,18 @@ static int makeImageBarrier(VkImageMemoryBarrier2* out_imb, const r_vkcombuf_bar
 		},
 	};
 
-	// TODO: support read-and-write scenarios
-	//ASSERT(is_read ^ is_write);
-
 	if (is_write || is_layout_transfer) {
 		out_imb->srcStageMask |= img->sync.read.stage;
 		out_imb->srcAccessMask |= img->sync.read.access;
 
-		img->sync.write.access = imgbar->access;
+		img->sync.write.access = imgbar->access & ACCESS_WRITE_BITS;
 		img->sync.write.stage = dst_stage;
 
 		img->sync.read.access = 0;
 		img->sync.read.stage = 0;
 	}
 
-	if (is_read) {
+	if (is_read && !is_write) {
 		const int same_access = (img->sync.read.access & imgbar->access) == imgbar->access;
 		const int same_stage = (img->sync.read.stage & dst_stage) == dst_stage;
 

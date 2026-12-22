@@ -45,6 +45,7 @@ vec4 computeAnisotropicEllipseAxes(in vec3 P, in vec3 f,
 
 struct Geometry {
 	vec3 pos;
+	vec3 pos_object;
 	vec3 prev_pos;
 
 	vec2 uv;
@@ -52,7 +53,11 @@ struct Geometry {
 
 	vec3 normal_geometry;
 	vec3 normal_shading;
-	vec3 tangent;
+	vec4 tangent;
+	// Derived at the hit, never stored in the vertex/G-buffer layout.
+	mat3 object_to_world;
+	vec3 footprint_u_object;
+	vec3 footprint_v_object;
 
 	int kusok_index;
 };
@@ -87,10 +92,15 @@ Geometry readHitGeometry(vec2 bary, float ray_cone_width) {
 	const uint vi2 = uint(getIndex(first_index_offset+1)) + kusok.vertex_offset;
 	const uint vi3 = uint(getIndex(first_index_offset+2)) + kusok.vertex_offset;
 
+	const vec3 pos_object[3] = {
+		GET_VERTEX(vi1).pos,
+		GET_VERTEX(vi2).pos,
+		GET_VERTEX(vi3).pos,
+	};
 	const vec3 pos[3] = {
-		objectToWorld * vec4(GET_VERTEX(vi1).pos, 1.f),
-		objectToWorld * vec4(GET_VERTEX(vi2).pos, 1.f),
-		objectToWorld * vec4(GET_VERTEX(vi3).pos, 1.f),
+		objectToWorld * vec4(pos_object[0], 1.f),
+		objectToWorld * vec4(pos_object[1], 1.f),
+		objectToWorld * vec4(pos_object[2], 1.f),
 	};
 
 	const ModelHeader model = getModelHeader(model_index);
@@ -107,6 +117,7 @@ Geometry readHitGeometry(vec2 bary, float ray_cone_width) {
 	};
 
 	geom.pos = baryMix(pos[0], pos[1], pos[2], bary);
+	geom.pos_object = baryMix(pos_object[0], pos_object[1], pos_object[2], bary);
 	geom.prev_pos = baryMix(prev_pos[0], prev_pos[1], prev_pos[2], bary);
 	geom.uv = baryMix(uvs[0], uvs[1], uvs[2], bary);
 	//TODO or not TODO? const vec2 texture_uv = texture_uv_stationary + push_constants.time * kusok.uv_speed;
@@ -116,6 +127,7 @@ Geometry readHitGeometry(vec2 bary, float ray_cone_width) {
 
 	// NOTE: only support rotations, for arbitrary transform would need to do transpose(inverse(mat3(gl_ObjectToWorldEXT)))
 	const mat3 normalTransform = mat3(objectToWorld); // mat3(gl_ObjectToWorldEXT);
+	geom.object_to_world = normalTransform;
 	geom.normal_shading = normalize(normalTransform * baryMix(
 		GET_VERTEX(vi1).normal,
 		GET_VERTEX(vi2).normal,
@@ -139,11 +151,12 @@ Geometry readHitGeometry(vec2 bary, float ray_cone_width) {
 	}
 #endif
 
-	geom.tangent = normalize(normalTransform * baryMix(
-		GET_VERTEX(vi1).tangent,
-		GET_VERTEX(vi2).tangent,
-		GET_VERTEX(vi3).tangent,
-		bary));
+	// Handedness is constant over a triangle; do not normalize it with xyz.
+	geom.tangent = vec4(normalize(normalTransform * baryMix(
+		GET_VERTEX(vi1).tangent.xyz,
+		GET_VERTEX(vi2).tangent.xyz,
+		GET_VERTEX(vi3).tangent.xyz,
+		bary)), GET_VERTEX(vi1).tangent.w);
 
 	if (IS_INVALIDV(geom.normal_geometry)) {
 		// This shouldn't happen -- such triangles are pre-filtere-out in vk_brush.c
@@ -159,6 +172,20 @@ Geometry readHitGeometry(vec2 bary, float ray_cone_width) {
 	}
 
 	geom.uv_lods = computeAnisotropicEllipseAxes(geom.pos, geom.normal_geometry, ray_direction, ray_cone_width * hit_t, pos, uvs, geom.uv);
+	geom.footprint_u_object = vec3(0);
+	geom.footprint_v_object = vec3(0);
+	if (kusok.material.triplanar.x > 0.0) {
+		// A stable cone footprint also at normal incidence, where the projected ray is zero.
+		vec3 footprint_axis = ray_direction - geom.normal_geometry * dot(ray_direction, geom.normal_geometry);
+		if (dot(footprint_axis, footprint_axis) < 1e-8)
+			footprint_axis = cross(geom.normal_geometry,
+				abs(geom.normal_geometry.z) < 0.9 ? vec3(0, 0, 1) : vec3(0, 1, 0));
+		footprint_axis = normalize(footprint_axis);
+		const float radius = ray_cone_width * hit_t;
+		geom.footprint_u_object = transpose(normalTransform) * footprint_axis * radius /
+			max(abs(dot(ray_direction, geom.normal_geometry)), 0.0001);
+		geom.footprint_v_object = transpose(normalTransform) * cross(geom.normal_geometry, footprint_axis) * radius;
+	}
 
 	return geom;
 }
@@ -209,5 +236,35 @@ MiniGeometry readCandidateMiniGeometry(rayQueryEXT rq) {
 		return ret;
 }
 #endif // #ifdef RAY_QUERY
+
+#ifdef RAY_QUERY
+struct AlphaCandidateGeometry {
+	vec2 uv;
+	uint kusok_index;
+};
+
+AlphaCandidateGeometry readCandidateAlphaGeometry(rayQueryEXT rq) {
+	const uint instance_kusochki_offset = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
+	const uint geometry_index = rayQueryGetIntersectionGeometryIndexEXT(rq, false);
+	const uint kusok_index = instance_kusochki_offset + geometry_index;
+	const Kusok kusok = getKusok(kusok_index);
+
+	const uint primitive_index = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
+	const uint first_index_offset = kusok.index_offset + primitive_index * 3;
+	const uint vi1 = uint(getIndex(first_index_offset+0)) + kusok.vertex_offset;
+	const uint vi2 = uint(getIndex(first_index_offset+1)) + kusok.vertex_offset;
+	const uint vi3 = uint(getIndex(first_index_offset+2)) + kusok.vertex_offset;
+	const vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, false);
+
+	AlphaCandidateGeometry ret;
+	ret.uv = baryMix(
+		GET_VERTEX(vi1).gl_tc,
+		GET_VERTEX(vi2).gl_tc,
+		GET_VERTEX(vi3).gl_tc,
+		bary);
+	ret.kusok_index = kusok_index;
+	return ret;
+}
+#endif
 
 #endif // RT_GEOMETRY_GLSL_INCLUDED

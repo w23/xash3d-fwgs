@@ -52,6 +52,8 @@ void R_VkImageDestroy(r_vk_image_t *img);
 
 struct vk_combuf_s;
 void R_VkImageClear(r_vk_image_t *img, struct vk_combuf_s* combuf, const VkClearColorValue*);
+void R_VkImageClearInLayout(r_vk_image_t *img, struct vk_combuf_s *combuf,
+	const VkClearColorValue *value, VkImageLayout layout);
 
 typedef struct {
 	struct {
@@ -65,6 +67,7 @@ void R_VkImageBlit(struct vk_combuf_s *combuf, const r_vkimage_blit_args *blit_a
 uint32_t R_VkImageFormatTexelBlockSize( VkFormat format );
 
 // Expects *img to be pinned and valid until either cancel or commit is called
+// Repeating Begin/Slice/End before commit replaces the pending full upload.
 void R_VkImageUploadBegin( r_vk_image_t *img );
 void R_VkImageUploadSlice( r_vk_image_t *img, int layer, int mip, int size, const void *data );
 void R_VkImageUploadEnd( r_vk_image_t *img );

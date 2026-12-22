@@ -1,75 +1,392 @@
 {
+	"$variants": {
+		"heitz": {
+			"aliases": {
+				"direct_diffuse": "heitz_direct_diffuse",
+				"direct_specular": "heitz_direct_specular"
+			}
+		},
+		"projected": {
+			"aliases": {
+				"direct_diffuse": "temporal_projected_diffuse",
+				"direct_specular": "temporal_projected_specular"
+			}
+		},
+		"restir": {
+			"aliases": {
+				"direct_diffuse": "restir_direct_diffuse",
+				"direct_specular": "restir_direct_specular"
+			}
+		}
+	},
+	"$images": {
+		"persistent": ["lc_local_position", "lc_local_normal", "lc_sh2"],
+		"single_history": ["temporal_asvgf_reproj_depth"],
+		"extents": {
+			"primary_stride": {
+				// Whole phase groups for both supported strides (2 and 3).
+				"divisor": [48, 48], "tiles": [48, 48]
+			},
+			"firefly_blocks": {
+				"divisor": [2, 2],
+				"images": ["restir_diffuse_fast_firefly_blocks", "restir_specular_fast_firefly_blocks",
+				           "reflection_fast_firefly_blocks", "bounce_firefly_blocks"]
+			},
+			"volumetric": {
+				"divisor": [2, 2],
+				"images": ["volume_raw", "volume_raw_guide", "volume_raw_anchor", "temporal_volume",
+				           "temporal_volume_guide", "temporal_volume_anchor", "volume_filtered"]
+			},
+			"lightcache": {
+				"fixed": [1024, 1024],
+				"images": [
+					"lc_local_position", "lc_local_normal", "lc_point_sh1", "lc_point_sh2",
+					"lc_direct_sh1", "lc_direct_sh2", "lc_bounce_ids", "lc_bounce_normals0",
+					"lc_bounce_colors0", "lc_bounce_blending", "lc_bounce_water_sun", "lc_bounce_a_sh1", "lc_bounce_a_sh2",
+					"lc_bounce_b_sh1", "lc_bounce_b_sh2", "lc_bounce_history_sh1", "lc_bounce_history_sh2",
+					"lc_bounce_history_stamp", "lc_sh1", "lc_sh2"
+				]
+			},
+			"projected_blocks": {
+				"divisor": [3, 3],
+				"images": ["projected_donor", "projected_confidence"]
+			},
+			"projected_gradient": {
+				"divisor": [3, 3], "tiles": [2, 1],
+				"images": ["projected_gradient_a", "projected_gradient_b"]
+			},
+			"projected_relit": {
+				"divisor": [3, 3], "tiles": [2, 2],
+				"images": ["projected_relit"]
+			},
+			"bloom_atlas": {
+				"divisor": [2, 1],
+				"images": ["bloom_b"]
+			}
+		}
+	},
+	"lc_gbuffer_clear": {
+		"dispatch": "lightcache",
+		"comp": "lc_gbuffer_clear"
+	},
+	"lc_gbuffer_raster": {
+		"dispatch": "lightcache",
+		"comp": "lc_gbuffer_raster"
+	},
+	"lc_update_point": {
+		"dispatch": "lightcache",
+		"comp": "lc_update_point"
+	},
+	"lc_update_polygon": {
+		"dispatch": "lightcache",
+		"comp": "lc_update_polygon"
+	},
+	"lc_bounce_cache_trace": {
+		"dispatch": "lightcache",
+		"comp": "lc_bounce_cache_trace"
+	},
+	"lc_bounce_cache_transfer1": {
+		"dispatch": "lightcache",
+		"comp": "lc_bounce_cache_transfer1"
+	},
+	"lc_bounce_cache_transfer2": {
+		"dispatch": "lightcache",
+		"comp": "lc_bounce_cache_transfer2"
+	},
+	"lc_bounce_cache_transfer3": {
+		"dispatch": "lightcache",
+		"comp": "lc_bounce_cache_transfer3"
+	},
+	"lc_bounce_cache_transfer4": {
+		"dispatch": "lightcache",
+		"comp": "lc_bounce_cache_transfer4"
+	},
+	"lc_bounce_cache_finalize": {
+		"dispatch": "lightcache",
+		"comp": "lc_bounce_cache_finalize"
+	},
+	"primary_rays_fast": {
+		"dispatch": "primary_stride",
+		"comp": "primary_rays_fast"
+	},
+	/* Original passes retained for comparison; replaced by primary_rays_fast.
 	"primary_ray": {
-		/*
-		"rgen": "ray_primary",
-		"miss": [
-			"ray_primary"
-		],
-		"hit": [
-			{"closest": "ray_primary"},
-			{"closest": "ray_primary", "any": "ray_common_alphatest"}
-		]
-		*/
 		"comp": "ray_primary"
 	},
-//	"light_direct": {
-//		"template": true,
-//		"miss": [
-//			"ray_shadow"
-//		],
-//		"hit": [
-//			{"closest": "ray_shadow", "any": "ray_common_alphatest"}
-//		]
-//	},
-//	"light_direct_poly": {
-//		"inherit": "light_direct",
-//		"rgen": "ray_light_poly_direct"
-//	},
-//	"light_direct_point": {
-//		"inherit": "light_direct",
-//		"rgen": "ray_light_direct_point"
-//	},
+	"volumetric_trace": {
+		"dispatch": "volumetric",
+		"comp": "volumetric_trace"
+	},
+	*/
+	"volumetric_temporal": {
+		"dispatch": "volumetric",
+		"comp": "volumetric_temporal"
+	},
+	"volumetric_spatial": {
+		"dispatch": "volumetric",
+		"comp": "volumetric_spatial"
+	},
 	"light_direct_poly": {
+		"bypass": ["projected"],
 		"comp": "ray_light_direct_poly"
 	},
 	"light_direct_point": {
+		"bypass": ["projected"],
 		"comp": "ray_light_direct_point"
 	},
-	"bounce": {
-		"comp": "bounce"
+	"heitz_shadow_prepare": {
+		"bypass": ["projected"],
+		"comp": "heitz_shadow_prepare"
 	},
-	"indiff_at1": {
-		"comp": "indirect_diffuse_atrous1"
+	"heitz_shadow_noise": {
+		"bypass": ["projected"],
+		"comp": "heitz_shadow_noise"
+	},
+	"heitz_shadow_noise_blur": {
+		"bypass": ["projected"],
+		"comp": "heitz_shadow_noise_blur"
+	},
+	"heitz_shadow_horizontal": {
+		"bypass": ["projected"],
+		"comp": "heitz_shadow_horizontal"
+	},
+	"heitz_shadow_vertical": {
+		"bypass": ["projected"],
+		"comp": "heitz_shadow_vertical"
+	},
+	"projected_direct_polygon": {
+		"bypass": ["heitz"],
+		"comp": "projected_direct_polygon"
+	},
+	"projected_direct_point": {
+		"bypass": ["heitz"],
+		"comp": "projected_direct_point"
+	},
+	"projected_direct_donor": {
+		"bypass": ["heitz"],
+		"dispatch": "projected_blocks",
+		"comp": "projected_direct_donor"
+	},
+	"projected_relight_polygon": {
+		"bypass": ["heitz"],
+		"dispatch": "projected_blocks",
+		"comp": "projected_relight_polygon"
+	},
+	"projected_relight_point": {
+		"bypass": ["heitz"],
+		"dispatch": "projected_blocks",
+		"comp": "projected_relight_point"
+	},
+	"projected_direct_gradient": {
+		"bypass": ["heitz"],
+		"dispatch": "projected_blocks",
+		"comp": "projected_direct_gradient"
+	},
+	"projected_direct_atrous1": {
+		"bypass": ["heitz"],
+		"dispatch": "projected_blocks",
+		"comp": "projected_direct_atrous1"
+	},
+	"projected_direct_atrous2": {
+		"bypass": ["heitz"],
+		"dispatch": "projected_blocks",
+		"comp": "projected_direct_atrous2"
+	},
+	"projected_direct_atrous4": {
+		"bypass": ["heitz"],
+		"dispatch": "projected_blocks",
+		"comp": "projected_direct_atrous4"
+	},
+	"projected_direct_atrous8": {
+		"bypass": ["heitz"],
+		"dispatch": "projected_blocks",
+		"comp": "projected_direct_atrous8"
+	},
+	"projected_direct_atrous16": {
+		"bypass": ["heitz"],
+		"dispatch": "projected_blocks",
+		"comp": "projected_direct_atrous16"
+	},
+	"projected_direct_confidence": {
+		"bypass": ["heitz"],
+		"dispatch": "projected_blocks",
+		"comp": "projected_direct_confidence"
+	},
+	"projected_direct_temporal": {
+		"bypass": ["heitz"],
+		"comp": "projected_direct_temporal"
+	},
+	"lc_path_reproject": {
+		"comp": "lc_path_reproject"
+	},
+	"lc_path_shuffle": {
+		"comp": "lc_path_shuffle"
+	},
+	"restir_near_resolve": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_near_resolve"
+	},
+	"restir_rotate_donors": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_rotate_donors"
+	},
+	"restir_reproject": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_reproject"
+	},
+	"restir_candidates": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_candidates"
+	},
+	"restir_shade": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_shade"
+	},
+	"restir_statistics": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_statistics"
+	},
+	"restir_spatial": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_spatial"
+	},
+	"restir_diffuse_fast_prepare": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_diffuse_fast_prepare"
+	},
+	"restir_diffuse_fast_firefly": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_diffuse_fast_firefly"
+	},
+	"restir_diffuse_spatial_fast": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_diffuse_spatial_fast"
+	},
+	"restir_specular_fast_prepare": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_specular_fast_prepare"
+	},
+	"restir_specular_fast_firefly": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_specular_fast_firefly"
+	},
+	"restir_specular_spatial_fast": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_specular_spatial_fast"
+	},
+	"restir_temporal": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_temporal"
+	},
+	"restir_diffuse_fast_bilateral": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_diffuse_fast_bilateral"
+	},
+	"restir_specular_fast_bilateral": {
+		"bypass": ["heitz", "projected"],
+		"comp": "restir_specular_fast_bilateral"
+	},
+	"mix_direct": {
+		"comp": "mix_direct"
+	},
+	"lc_bounce": {
+		"comp": "lc_bounce"
+	},
+	"bounce_firefly_prepare": {
+		"dispatch": "firefly_blocks",
+		"comp": "bounce_firefly_prepare"
+	},
+	"bounce_firefly": {
+		"comp": "bounce_firefly"
 	},
 	"indiff_sh_init": {
 		"comp": "diffuse_gi_sh_denoise_init"
 	},
-	"indiff_sh_pass1": {
-		"comp": "diffuse_gi_sh_denoise_pass_1"
+	"indiff_sh_temporal": {
+		"comp": "diffuse_gi_sh_temporal"
 	},
-	"indiff_sh_pass2": {
-		"comp": "diffuse_gi_sh_denoise_pass_2"
+	"indiff_sh_blur_pass1": {
+		"comp": "diffuse_gi_sh_blur_pass1"
 	},
-	"indiff_sh_pass3": {
-		"comp": "diffuse_gi_sh_denoise_pass_3"
-	},
-	"indiff_sh_pass4": {
-		"comp": "diffuse_gi_sh_denoise_pass_4"
-	},
-	"indiff_sh_pass5": {
-		"comp": "diffuse_gi_sh_denoise_pass_5"
+	"indiff_sh_blur_pass2": {
+		"comp": "diffuse_gi_sh_blur_pass2"
 	},
 	"indiff_sh_save": {
 		"comp": "diffuse_gi_sh_denoise_save"
 	},
-	"spatial_reconstruction_pass1": {
-		"comp": "spatial_reconstruction_pass1"
+	"mix_diffuse_gi": {
+		"comp": "mix_diffuse_gi"
 	},
-	"spatial_reconstruction_pass2": {
-		"comp": "spatial_reconstruction_pass2"
+	"lc_reflection": {
+		"comp": "lc_reflection"
 	},
-	"denoiser": {
-		"comp": "denoiser"
+	"reflection_firefly": {
+		"comp": "reflection_firefly"
 	},
-	//"RESOURCES": { "position_t_prev": { "previous_frame": "position_t" }, },
+	"reflection_spatial_reuse": {
+		"comp": "reflection_spatial_reuse"
+	},
+	"reflection_fast_prepare": {
+		"comp": "reflection_fast_prepare"
+	},
+	"reflection_fast_firefly": {
+		"comp": "reflection_fast_firefly"
+	},
+	"reflection_spatial_fast": {
+		"comp": "reflection_spatial_fast"
+	},
+	"reflection_temporal": {
+		"comp": "reflection_temporal"
+	},
+	"reflection_fast_bilateral": {
+		"comp": "reflection_fast_bilateral"
+	},
+	"mix_reflection": {
+		"comp": "mix_reflection"
+	},
+	"indirect_temporal_metadata": {
+		"comp": "indirect_temporal_metadata"
+	},
+	"postprocess": {
+		"comp": "postprocess"
+	},
+	"bloom_down0": {
+		"dispatch": "bloom_atlas",
+		"comp": "bloom_down0"
+	},
+	"bloom_down1": {
+		"dispatch": "bloom_atlas",
+		"comp": "bloom_down1"
+	},
+	"bloom_down2": {
+		"dispatch": "bloom_atlas",
+		"comp": "bloom_down2"
+	},
+	"bloom_down3": {
+		"dispatch": "bloom_atlas",
+		"comp": "bloom_down3"
+	},
+	"bloom_down4": {
+		"dispatch": "bloom_atlas",
+		"comp": "bloom_down4"
+	},
+	"bloom_up3": {
+		"dispatch": "bloom_atlas",
+		"comp": "bloom_up3"
+	},
+	"bloom_up2": {
+		"dispatch": "bloom_atlas",
+		"comp": "bloom_up2"
+	},
+	"bloom_up1": {
+		"dispatch": "bloom_atlas",
+		"comp": "bloom_up1"
+	},
+	"bloom_up0": {
+		"dispatch": "bloom_atlas",
+		"comp": "bloom_up0"
+	},
+	"bloom_composite": {
+		"comp": "bloom_composite"
+	}
 }

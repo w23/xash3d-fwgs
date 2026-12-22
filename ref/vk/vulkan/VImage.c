@@ -156,12 +156,16 @@ void R_VkImageDestroy(r_vk_image_t *img) {
 }
 
 void R_VkImageClear(r_vk_image_t *img, struct vk_combuf_s* combuf, const VkClearColorValue* value) {
+	R_VkImageClearInLayout(img, combuf, value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+}
+
+void R_VkImageClearInLayout(r_vk_image_t *img, struct vk_combuf_s *combuf,
+	const VkClearColorValue *value, VkImageLayout layout) {
 	{
 		Barrier barrier = barrierMake(VK_PIPELINE_STAGE_2_CLEAR_BIT);
 		barrierAddImage(&barrier, (r_vkcombuf_barrier_image_t) {
 			.image = img,
-			// Could be VK_IMAGE_LAYOUT_GENERAL too
-			.layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+			.layout = layout,
 			.access = VK_ACCESS_2_TRANSFER_WRITE_BIT,
 		});
 		barrierCommit(&barrier, combuf);
@@ -435,6 +439,20 @@ void R_VkImageUploadCommit( struct vk_combuf_s *combuf, VkPipelineStageFlagBits 
 }
 
 void R_VkImageUploadBegin( r_vk_image_t *img ) {
+	// UploadEnd only finishes writing staging data; the image stays queued until
+	// commit. A second full upload before then replaces that data in place.
+	if (img->upload_slot >= 0) {
+		ASSERT(img->upload_slot < g_image_upload.images.count);
+		image_upload_t *const up = g_image_upload.images.items + img->upload_slot;
+		ASSERT(up->image == img);
+		ASSERT(up->slices.cursor == up->slices.end);
+
+		cancelRegionUploads(img);
+		up->staging.cursor = 0;
+		up->slices.cursor = up->slices.begin;
+		return;
+	}
+
 	ASSERT(img->upload_slot == -1);
 
 	/* TODO compute staging slices sizes properly

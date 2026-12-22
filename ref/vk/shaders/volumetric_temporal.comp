@@ -1,0 +1,107 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D volume_raw;
+layout(set = 0, binding = 2, rgba32f) uniform readonly image2D volume_raw_guide;
+layout(set = 0, binding = 3, rgba32f) uniform readonly image2D volume_raw_anchor;
+layout(set = 0, binding = 4, rgba16f) uniform readonly image2D prev_temporal_volume;
+layout(set = 0, binding = 5, rgba32f) uniform readonly image2D prev_temporal_volume_guide;
+layout(set = 0, binding = 6, rgba32f) uniform readonly image2D prev_temporal_volume_anchor;
+layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D out_temporal_volume;
+layout(set = 0, binding = 8, rgba32f) uniform writeonly image2D out_temporal_volume_guide;
+layout(set = 0, binding = 9, rgba32f) uniform writeonly image2D out_temporal_volume_anchor;
+#include "volumetric_medium.glsl"
+
+bool finiteVolume(vec3 value) {
+    return !any(isnan(value)) && !any(isinf(value));
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), res = volumeResolution();
+
+    if (any(greaterThanEqual(pixel, res))) {
+        return;
+    }
+    vec4 guide = imageLoad(volume_raw_guide, pixel);
+    vec4 anchor = imageLoad(volume_raw_anchor, pixel);
+    vec3 current = imageLoad(volume_raw, pixel).rgb;
+
+    if (!finiteVolume(current)) {
+        current = vec3(0);
+    }
+    float age = anchor.w > 0.0 ? 1.0 : 0.0;
+
+    bool temporal = volumeEnabled() && anchor.w > 0.0 && ubo.ubo.volumetric_history > 0.0 &&
+                    (ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_REPROJECTION) == 0u;
+    vec4 clip = ubo.ubo.prev_proj * ubo.ubo.prev_view * vec4(anchor.xyz, 1.0);
+
+    if (temporal && clip.w > 0.0) {
+        vec2 projected = ((clip.xy / clip.w * 0.5 + 0.5) * vec2(ubo.ubo.res) - volumeSampleOffset()) /
+                         float(ubo.ubo.volumetric_divisor);
+        ivec2 base = ivec2(floor(projected));
+        vec2 subpixel = fract(projected);
+        vec4 history = vec4(0);
+        float weight_sum = 0.0;
+
+        for (int y = 0; y < 2; ++y) {
+            for (int x = 0; x < 2; ++x) {
+                ivec2 p = base + ivec2(x, y);
+
+                if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, res))) {
+                    continue;
+                }
+                vec4 value = imageLoad(prev_temporal_volume, p);
+                vec4 old_anchor = imageLoad(prev_temporal_volume_anchor, p);
+
+                if (value.w <= 0.0 || old_anchor.w <= 0.0 || !finiteVolume(value.rgb)) {
+                    continue;
+                }
+                float tolerance = 4.0 + 0.05 * length(anchor.xyz - ubo.ubo.inv_view[3].xyz);
+                float agreement = exp(-length(old_anchor.xyz - anchor.xyz) / tolerance);
+
+                agreement *= volumeGuideWeight(guide, imageLoad(prev_temporal_volume_guide, p));
+                float w = (x == 0 ? 1.0 - subpixel.x : subpixel.x) * (y == 0 ? 1.0 - subpixel.y : subpixel.y);
+
+                w *= agreement;
+                history += value * w;
+                weight_sum += w;
+            }
+        }
+        if (weight_sum > 0.1) {
+            history /= weight_sum;
+            vec3 low = current, high = current;
+
+            for (int y = -1; y <= 1; ++y) {
+                for (int x = -1; x <= 1; ++x) {
+                    ivec2 p = clamp(pixel + ivec2(x, y), ivec2(0), res - 1);
+
+                    if (volumeGuideWeight(guide, imageLoad(volume_raw_guide, p)) < 0.1) {
+                        continue;
+                    }
+                    vec3 value = imageLoad(volume_raw, p).rgb;
+
+                    if (!finiteVolume(value)) {
+                        continue;
+                    }
+                    low = min(low, value);
+                    high = max(high, value);
+                }
+            }
+            // Clamp lighting changes locally: moving fan shadows must not leave
+            // a persistent bright history where the entire neighbourhood is dark.
+            vec3 previous = clamp(history.rgb, low, high);
+            float weight = min(ubo.ubo.volumetric_history, history.w / (history.w + 1.0));
+
+            current = mix(current, previous, weight);
+            age = min(history.w + 1.0, 32.0);
+        }
+    }
+    imageStore(out_temporal_volume, pixel, vec4(current, age));
+    imageStore(out_temporal_volume_guide, pixel, guide);
+    imageStore(out_temporal_volume_anchor, pixel, anchor);
+}

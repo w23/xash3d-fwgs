@@ -1,0 +1,6 @@
+#version 460
+#include "reflection_firefly_config.glsl"
+
+#include "reflection_spatial_config.glsl"
+
+#include "reflection_spatial_reuse.glsl"

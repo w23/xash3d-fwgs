@@ -1,4 +1,5 @@
 #include "vk_light.h"
+#include "vk_cvar.h"
 #include "vulkan/VBuffer.h"
 #include "vk_mapents.h"
 #include "r_textures.h"
@@ -74,6 +75,7 @@ typedef struct {
 
 enum {
 	LightFlag_Environment = 0x1,
+	LightFlag_FullDirect = 0x2,
 };
 
 typedef struct {
@@ -109,6 +111,7 @@ static struct {
 
 	int num_point_lights;
 	vk_point_light_t point_lights[MAX_POINT_LIGHTS];
+	qboolean single_environment_light;
 
 	int num_polygon_vertices;
 	vec3_t polygon_vertices[MAX_SURFACE_LIGHTS * 7];
@@ -124,6 +127,7 @@ static struct {
 	// TODO depend on producer->produce(ctx.frame_sequence)
 	uint32_t frame_sequence;
 	Producer producer;
+	float near_threshold;
 
 	struct {
 		int dirty_cells;
@@ -633,6 +637,11 @@ static qboolean addSurfaceLightToCell( int cell_index, int polygon_light_index )
 static qboolean addLightToCell( int cell_index, int light_index ) {
 	vk_lights_cell_t *const cluster = g_lights_.cells + cell_index;
 
+	for (int i = 0; i < cluster->num_point_lights; ++i) {
+		if (cluster->point_lights[i] == light_index)
+			return true;
+	}
+
 	if (cluster->num_point_lights == MAX_VISIBLE_POINT_LIGHTS)
 		return false;
 
@@ -795,10 +804,11 @@ static int addPointLight( const vec3_t origin, const vec3_t color, float radius,
 }
 
 static int addSpotLight( const vk_light_entity_t *le, float radius, float solid_angle, int lightstyle, float hack_attenuation, qboolean all_clusters ) {
-	const int index = g_lights_.num_point_lights;
+	const qboolean replace_environment = g_lights_.single_environment_light && le->type == LightTypeEnvironment;
+	const int index = replace_environment ? 0 : g_lights_.num_point_lights;
 	vk_point_light_t *const plight = g_lights_.point_lights + index;
 
-	if (g_lights_.num_point_lights >= MAX_POINT_LIGHTS) {
+	if (!replace_environment && g_lights_.num_point_lights >= MAX_POINT_LIGHTS) {
 		ERROR_THROTTLED(10, "Too many lights, MAX_POINT_LIGHTS=%d", MAX_POINT_LIGHTS);
 		return -1;
 	}
@@ -816,7 +826,6 @@ static int addSpotLight( const vk_light_entity_t *le, float radius, float solid_
 	VectorCopy(le->origin, plight->origin);
 	plight->radius = radius;
 
-	VectorCopy(plight->base_color, plight->color);
 	plight->lightstyle = lightstyle;
 
 	VectorCopy(le->dir, plight->dir);
@@ -840,6 +849,12 @@ static int addSpotLight( const vk_light_entity_t *le, float radius, float solid_
 	}
 
 	VectorScale(le->color, hack_attenuation, plight->base_color);
+	VectorCopy(plight->base_color, plight->color);
+
+	// Slot 0 already belongs to every cell. Replacing it must not append
+	// another light or add another cluster reference.
+	if (replace_environment)
+		return index;
 
 	if (all_clusters)
 		addPointLightToAllClusters( index );
@@ -943,7 +958,8 @@ void RT_LightAddFlashlight(const struct cl_entity_s *ent, qboolean local_player 
 	*/
 
 	const float solid_angle_unused = 0.;
-	addSpotLight(&le, radius, 0, solid_angle_unused, hack_attenuation, false);
+	const int index = addSpotLight(&le, radius, 0, solid_angle_unused, hack_attenuation, false);
+	if (index >= 0) g_lights_.point_lights[index].flags |= LightFlag_FullDirect;
 }
 
 static float sphereSolidAngleFromDistDiv2Pi(float r, float d) {
@@ -982,6 +998,18 @@ static void processStaticPointLights( void ) {
 	ASSERT(world);
 
 	g_lights_.num_point_lights = 0;
+	g_lights_.single_environment_light = CVAR_TO_BOOL(rt_single_environment_light);
+	if (g_lights_.single_environment_light) {
+		g_lights_.point_lights[0] = (vk_point_light_t){
+			.flags = LightFlag_Environment,
+			.lightstyle = -1,
+			.dir = {0.f, 0.f, -1.f},
+			.stopdot2_or_costheta = 1.f,
+		};
+		g_lights_.num_point_lights = 1;
+		for (int i = 0; i < g_lights_.grid.cells; ++i)
+			addLightToCell(i, 0);
+	}
 	for (int i = 0; i < g_map_entities.num_lights; ++i) {
 		const vk_light_entity_t *le = g_map_entities.lights + i;
 		const float default_radius = 2.f; // TODO tune
@@ -1011,7 +1039,7 @@ static void processStaticPointLights( void ) {
 				continue;
 		}
 
-		if (index < 0)
+		if (index < 0 && !g_lights_.single_environment_light)
 			break;
 	}
 	APROF_SCOPE_END(static_lights);
@@ -1265,6 +1293,19 @@ int RT_LightAddPolygon(const rt_light_add_polygon_t *addpoly) {
 }
 
 void RT_LightsFrameBegin( void ) {
+	// Frame begin also runs in the menu before a world has been loaded.
+	// Leave the mode pending there; map loading initializes the light lists.
+	if (WORLDMODEL && g_lights_.single_environment_light != CVAR_TO_BOOL(rt_single_environment_light)) {
+		// Rebuild point lists only; polygon lists and their static suffix stay valid.
+		for (int i = 0; i < g_lights_.grid.cells; ++i) {
+			g_lights_.cells[i].num_point_lights = 0;
+			g_lights_.cells[i].frame_sequence = g_lights_.frame_sequence;
+		}
+		processStaticPointLights();
+		g_lights_.num_static.point_lights = g_lights_.num_point_lights;
+		for (int i = 0; i < g_lights_.grid.cells; ++i)
+			g_lights_.cells[i].num_static.point_lights = g_lights_.cells[i].num_point_lights;
+	}
 	g_lights_.num_polygons = g_lights_.num_static.polygons;
 	g_lights_.num_point_lights = g_lights_.num_static.point_lights;
 	g_lights_.num_polygon_vertices = g_lights_.num_static.polygon_vertices;
@@ -1274,6 +1315,32 @@ void RT_LightsFrameBegin( void ) {
 		cell->num_polygons = cell->num_static.polygons;
 		cell->num_point_lights = cell->num_static.point_lights;
 	}
+}
+
+float RT_LightsNearThreshold( void ) {
+	// The same conservative near-first partition also serves Area Light LOD.
+	const float value = CVAR_TO_BOOL(rt_area_lod) ? rt_area_lod_threshold->value : rt_restir_light_threshold->value;
+	return isfinite(value) ? bound(0.0001f, value, 16.f) : 0.25f;
+}
+
+// Conservative sphere/AABB and emitting-half-space/AABB tests. CPU directions
+// point out of spotlights; the uploaded shader directions have the opposite sign.
+static qboolean nearLightIntersectsCell( int cell_index, const vec3_t origin,
+	float radius2, const float *emitting_normal ) {
+	const int coordinates[3] = {cell_index % g_lights_.grid.size[0],
+		(cell_index / g_lights_.grid.size[0]) % g_lights_.grid.size[1],
+		cell_index / (g_lights_.grid.size[0] * g_lights_.grid.size[1])};
+	float distance2 = 0.f, plane_max = 0.f;
+	for (int axis = 0; axis < 3; ++axis) {
+		const float low = (coordinates[axis] + g_lights_.grid.min_cell[axis]) * LIGHT_GRID_CELL_SIZE;
+		const float high = low + LIGHT_GRID_CELL_SIZE;
+		const float delta = Q_max(low - origin[axis], Q_max(origin[axis] - high, 0.f));
+		distance2 += delta * delta;
+		if (emitting_normal) {
+			plane_max += emitting_normal[axis] * ((emitting_normal[axis] >= 0.f ? high : low) - origin[axis]);
+		}
+	}
+	return distance2 <= radius2 && (!emitting_normal || plane_max >= -0.01f);
 }
 
 static void uploadGridRange( int begin, int end ) {
@@ -1290,16 +1357,40 @@ static void uploadGridRange( int begin, int end ) {
 	ASSERT(locked.ptr);
 
 	struct LightCluster *const grid = locked.ptr;
-	memset(grid, 0, size);
 
 	for (int i = 0; i < count; ++i) {
 		const vk_lights_cell_t *const src = g_lights_.cells + i + begin;
-		struct LightCluster *const dst = grid + i;
+		// Staging memory is not guaranteed to be CPU-cached. Build and partition
+		// in ordinary RAM; never read back the mapped upload destination.
+		struct LightCluster prepared = {0};
+		struct LightCluster *const dst = &prepared;
 
 		dst->num_point_lights = src->num_point_lights;
 		dst->num_polygons = src->num_polygons;
 		memcpy(dst->point_lights, src->point_lights, sizeof(uint8_t) * src->num_point_lights);
 		memcpy(dst->polygons, src->polygons, sizeof(uint8_t) * src->num_polygons);
+		// Partition only the upload. The CPU lists retain their static/dynamic suffix.
+		for (int j = 0; j < dst->num_point_lights; ++j) {
+			const uint8_t index = dst->point_lights[j];
+			const vk_point_light_t *light = &g_lights_.point_lights[index];
+			const float radius2 = M_PI * light->radius * light->radius / g_lights_.near_threshold;
+			const float *normal = light->stopdot2_or_costheta >= 0.f ? light->dir : NULL;
+			if ((light->flags & (LightFlag_Environment | LightFlag_FullDirect)) ||
+				nearLightIntersectsCell(i + begin, light->origin, radius2, normal)) {
+				dst->point_lights[j] = dst->point_lights[dst->num_near_point_lights];
+				dst->point_lights[dst->num_near_point_lights++] = index;
+			}
+		}
+		for (int j = 0; j < dst->num_polygons; ++j) {
+			const uint8_t index = dst->polygons[j];
+			const rt_light_polygon_t *light = &g_lights_.polygons[index];
+			if (nearLightIntersectsCell(i + begin, light->center,
+				light->area / g_lights_.near_threshold, light->plane)) {
+				dst->polygons[j] = dst->polygons[dst->num_near_polygons];
+				dst->polygons[dst->num_near_polygons++] = index;
+			}
+		}
+		memcpy(grid + i, &prepared, sizeof(prepared));
 	}
 
 	R_VkBufferUnlock( locked );
@@ -1359,6 +1450,7 @@ static void uploadPolygonLights( struct LightsMetadata *metadata ) {
 
 static void uploadPointLights( struct LightsMetadata *metadata ) {
 	metadata->num_point_lights = g_lights_.num_point_lights;
+	metadata->single_environment_light = g_lights_.single_environment_light;
 	for (int i = 0; i < g_lights_.num_point_lights; ++i) {
 		vk_point_light_t *const src = g_lights_.point_lights + i;
 		struct PointLight *const dst = metadata->point_lights + i;
@@ -1373,6 +1465,7 @@ static void uploadPointLights( struct LightsMetadata *metadata ) {
 		dst->dir_stopdot2[3] = src->stopdot2_or_costheta;
 
 		dst->environment = !!(src->flags & LightFlag_Environment);
+		dst->full_direct = !!(src->flags & LightFlag_FullDirect);
 	}
 }
 
@@ -1386,7 +1479,10 @@ static void VK_LightsUpload( struct vk_combuf_s *combuf ) {
 
 	ASSERT(locked.ptr);
 
-	struct LightsMetadata *metadata = locked.ptr;
+	// This producer already uses the shared g_lights_ state serially. Keep its
+	// upload scratch in ordinary RAM without putting a large object on the stack.
+	static struct LightsMetadata prepared;
+	struct LightsMetadata *const metadata = &prepared;
 	memset(metadata, 0, sizeof(*metadata));
 
 	VectorCopy(g_lights_.grid.min_cell, metadata->grid_min_cell);
@@ -1395,8 +1491,15 @@ static void VK_LightsUpload( struct vk_combuf_s *combuf ) {
 	uploadPolygonLights( metadata );
 	uploadPointLights( metadata );
 
+	memcpy(locked.ptr, metadata, sizeof(*metadata));
 	R_VkBufferUnlock( locked );
 
+	const float threshold = RT_LightsNearThreshold();
+	if (threshold != g_lights_.near_threshold) {
+		g_lights_.near_threshold = threshold;
+		for (int i = 0; i < g_lights_.grid.cells; ++i)
+			g_lights_.cells[i].frame_sequence = g_lights_.frame_sequence;
+	}
 	uploadGrid();
 
 	g_lights_.frame_sequence++;

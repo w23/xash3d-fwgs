@@ -1,0 +1,215 @@
+#extension GL_GOOGLE_include_directive : require
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+#include "utils.glsl"
+#include "noise.glsl"
+#include "color_spaces.glsl"
+#include "brdf.glsl"
+#include "spatial_lobe_common.glsl"
+#include "spatial_fast_pack.glsl"
+#include "reflection_temporal_config.glsl"
+#include "reflection_lobe.glsl"
+#include "reflection_spatial_config.glsl"
+#include "direct_variance_weight.glsl"
+#include "direct_temporal_confidence.glsl"
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set=0,binding=1,rgba32ui) uniform readonly uimage2D FAST_PACK_IN;
+layout(set=0,binding=2,rgba16f) uniform readonly image2D FAST_COLOR_IN;
+layout(set=0,binding=3,rgba8) uniform readonly image2D material_rmxx;
+layout(set=0,binding=4,rgba8) uniform readonly image2D base_color_a;
+#if FAST_KIND != 2
+layout(set=0,binding=5,rgba32f) uniform readonly image2D restir_luma_stats;
+layout(set=0,binding=12,rgba16f) uniform readonly image2D restir_confidence;
+#endif
+layout(set=0,binding=20,rgba16f) uniform writeonly image2D FAST_RESULT;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+
+    if (any(greaterThanEqual(p, ubo.ubo.res)) || ubo.ubo.spatial_fast == 0u) {
+        return;
+    }
+#if FAST_KIND == 2
+    vec2 receiver_rm = imageLoad(material_rmxx, p).rg;
+    vec3 receiver_f0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), receiver_rm.y);
+    if ((ubo.ubo.renderer_flags & RENDERER_FLAG_REFLECTION_RECONSTRUCTION) == 0u) {
+        vec4 original = imageLoad(FAST_COLOR_IN, p);
+        uvec4 data = imageLoad(FAST_PACK_IN, p);
+
+        imageStore(FAST_RESULT, p, vec4(reflectionFinalColor(reflectionLobeColor(original, receiver_f0)),
+                                      encodeReflectionLength(uintBitsToFloat(data.w))));
+        return;
+    }
+#endif
+#if FAST_KIND != 2
+    if (ubo.ubo.restir_spatial == 0u) {
+        // Raw RIS is already material shaded; avoid applying material twice.
+        imageStore(FAST_RESULT, p, vec4(imageLoad(FAST_COLOR_IN, p).rgb, 0));
+        return;
+    }
+#endif
+    uvec4 c = imageLoad(FAST_PACK_IN, p);
+    float depth = fastDepth(c);
+#if FAST_KIND == 2
+    // Narrow mirror lobes can collapse after oct8/log8 quantization. Preserve
+    // the original center result, including when its source response is zero.
+    float original_roughness = imageLoad(material_rmxx, p).r;
+
+    if (original_roughness < 0.004 || !fastValid(c) || ((c.y >> 23) & 255u) == 0u) {
+        vec4 original_lobe = imageLoad(FAST_COLOR_IN, p);
+        vec3 original = reflectionFinalColor(reflectionLobeColor(original_lobe, receiver_f0));
+
+        imageStore(FAST_RESULT, p, vec4(original, encodeReflectionLength(uintBitsToFloat(c.w))));
+        return;
+    }
+#endif
+    vec3 N = fastUnoct(c.x >> 16), R = fastUnoct(c.z);
+    float alpha = fastRough(c) * fastRough(c);
+#if FAST_KIND == 2
+    vec2 rm = receiver_rm;
+#else
+    vec2 rm = imageLoad(material_rmxx, p).rg;
+    vec3 f0 = mix(vec3(0.04), SRGBtoLINEAR(imageLoad(base_color_a, p).rgb), rm.y);
+#endif
+    vec4 center_color = imageLoad(FAST_COLOR_IN, p);
+#if FAST_KIND == 2
+    vec3 sum = reflectionLobeColor(center_color, receiver_f0);
+#else
+    vec3 sum = directLobeColor(center_color, f0, rm.y, FAST_KIND == 1);
+#if FAST_KIND == 1
+    if (rm.x < 0.004 || !fastValid(c) || ((c.y >> 23) & 255u) == 0u) {
+        imageStore(FAST_RESULT, p, vec4(sum, imageLoad(restir_confidence, p).y));
+        return;
+    }
+#endif
+#endif
+    float total = 1.0;
+#if FAST_KIND != 2
+    vec2 confidence = vec2(0);
+
+    gatherDirectConfidence(confidence, imageLoad(restir_confidence, p), FAST_KIND, 1.0);
+#endif
+    bool enabled = depth > 0.0;
+#if FAST_KIND == 2
+    enabled = enabled && (ubo.ubo.renderer_flags & RENDERER_FLAG_REFLECTION_RECONSTRUCTION) != 0u;
+#else
+    enabled = enabled && ubo.ubo.restir_spatial != 0u;
+    vec4 center_stats = imageLoad(restir_luma_stats, p);
+#endif
+#if FAST_KIND == 0
+    float radius = ubo.ubo.restir_diffuse_radius;
+#else
+    // Project the reflection footprint; the user radius remains an upper limit.
+    float pixels_per_world = abs(ubo.ubo.proj[1][1]) * float(ubo.ubo.res.y) / (2.0 * max(depth, 1e-5));
+    float min_radius = RECON_MIN_RADIUS * smoothstep(0.004, 0.15, rm.x);
+    float radius = clamp(2.0 * rm.x * rm.x * uintBitsToFloat(c.w) * pixels_per_world,
+                         min_radius, RECON_MAX_RADIUS);
+#if FAST_KIND == 1
+    radius *= ubo.ubo.restir_specular_radius_scale;
+#endif
+    radius = min(radius, ubo.ubo.spatial_fast_radius);
+#endif
+    enabled = enabled && radius >= 1.0;
+#if FAST_KIND == 2
+    if (!enabled) {
+        // Use the same filtered RGB+k as the gather: toggling reconstruction
+        // must not also switch which firefly stages feed the center.
+        vec4 original = imageLoad(FAST_COLOR_IN, p);
+
+        imageStore(FAST_RESULT, p, vec4(reflectionFinalColor(reflectionLobeColor(original, receiver_f0)),
+                                      encodeReflectionLength(uintBitsToFloat(c.w))));
+        return;
+    }
+#endif
+    uint rotation_seed = (ubo.ubo.spatial_sampling_flags & 2u) != 0u ? ubo.ubo.random_seed : 0u;
+    float angle = 2.0 * kPi * uintToFloat01(xxhash32(uvec4(uvec2(p), rotation_seed, 0x706f6973u)));
+    mat2 rotation = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
+
+    if (enabled) {
+        for (int i = 0; i < 8; ++i) {
+            ivec2 q = p + ivec2(round(rotation * poisson[i] * radius));
+
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ubo.ubo.res))) {
+                continue;
+            }
+            uvec4 s = imageLoad(FAST_PACK_IN, q);
+            float sd = fastDepth(s);
+
+            if (!(sd > 0.0)) {
+                continue;
+            }
+            vec3 sn = fastUnoct(s.x >> 16);
+            // Existing specular depth/normal/roughness gate, evaluated on packed data.
+            float w = 1.0 - smoothstep(0.2, 0.5, abs(sd / max(depth, 1e-5) - 1.0));
+#if FAST_KIND == 0
+            w *= float(dot(N, sn) >= 0.9);
+#else
+            w *= 1.0 - smoothstep(0.0, mix(0.005, 0.25, alpha), 1.0 - dot(N, sn));
+            float sa = fastRough(s) * fastRough(s);
+
+            w *= 1.0 - smoothstep(0.1, 0.7, abs(sa - alpha) / max(alpha, 0.02));
+#endif
+#if FAST_KIND != 2
+            vec4 stats = imageLoad(restir_luma_stats, q);
+#if FAST_KIND == 0
+            w *= directVarianceWeight(center_stats.xz, stats.xz);
+#else
+            w *= directVarianceWeight(center_stats.yw, stats.yw);
+#endif
+#endif
+            if (w <= 0.0) {
+                continue;
+            }
+            if (!fastValid(s)) {
+#if FAST_KIND != 2
+                gatherDirectConfidence(confidence, imageLoad(restir_confidence, q), FAST_KIND, w);
+                total += w;
+#endif
+                continue;
+            }
+            vec3 L = fastUnoct(s.y);
+#if FAST_KIND != 0
+            if (dot(N, L) <= 0.0) {
+                continue;
+            }
+#endif
+            float receiver;
+#if FAST_KIND == 0
+            receiver = max(dot(N, L), 0.0);
+#else
+            float cone = float((s.z >> 16) & 63u) * (0.5 * kPi / 63.0);
+
+            receiver = spotPhongAligned(max(dot(R, L), 0.0), alpha, cone);
+#endif
+            float source = fastUnresponse(s.y >> 23);
+            float gain = 2.0 * receiver / max(receiver + source, 1e-6);
+
+            w *= gain;
+            vec4 source_color = imageLoad(FAST_COLOR_IN, q);
+
+#if FAST_KIND == 2
+            // Reuse k, not donor material. Compatibility scales numerator and
+            // denominator equally; no second BRDF, PDF, or Fresnel weight.
+            sum += reflectionLobeColor(source_color, receiver_f0) * w;
+#else
+            sum += directLobeColor(source_color, f0, rm.y, FAST_KIND == 1) * w;
+#endif
+#if FAST_KIND != 2
+            gatherDirectConfidence(confidence, imageLoad(restir_confidence, q), FAST_KIND, w);
+#endif
+            total += w;
+        }
+    }
+#if FAST_KIND == 2
+    float a = encodeReflectionLength(uintBitsToFloat(c.w));
+#else
+    float a = resolveDirectConfidence(confidence);
+#endif
+    vec3 result = sum / max(total, 1e-6);
+#if FAST_KIND == 2
+    result = reflectionFinalColor(result);
+#endif
+    imageStore(FAST_RESULT, p, vec4(clamp(result, vec3(0), vec3(65504)), a));
+}

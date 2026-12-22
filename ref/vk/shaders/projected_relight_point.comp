@@ -1,0 +1,5 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define PROJECTED_RELIGHT
+#define LIGHT_POINT 1
+#include "projected_direct_light.glsl"

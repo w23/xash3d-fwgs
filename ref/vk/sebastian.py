@@ -5,6 +5,7 @@ import argparse
 import struct
 import copy
 from spirv import spv
+from meatpipe_images import FULL_FRAME, ImageConfig, ImagePlan
 import os
 
 # import sys
@@ -15,6 +16,8 @@ parser.add_argument('--path', '-p', help='Directory where to look for .spv shade
 parser.add_argument('--output', '-o', type=argparse.FileType('wb'), help='Compiled pipeline')
 parser.add_argument('--depend', '-d', type=argparse.FileType('w'), help='Generate dependency file (.json)')
 parser.add_argument('--dot', '-g', type=argparse.FileType('w'), help='Generate graphviz dependency tree (.dot)')
+parser.add_argument('--variant', help='Pipeline variant to compile')
+parser.add_argument('--image-stats', action='store_true', help='Print logical and physical storage image counts')
 parser.add_argument('pipelines', type=argparse.FileType('r'))
 # TODO strip debug OpName OpLine etc
 args = parser.parse_args()
@@ -107,12 +110,16 @@ class ImageFormat:
     VK_FORMAT_UNDEFINED = 0
     VK_FORMAT_R8G8B8A8_UNORM = 37
     VK_FORMAT_R16G16B16A16_SFLOAT = 97
+    VK_FORMAT_R32_SFLOAT = 100
+    VK_FORMAT_R32G32B32A32_UINT = 107
     VK_FORMAT_R32G32B32A32_SFLOAT = 109
 
     __map = {
         'Unknown': VK_FORMAT_UNDEFINED,
         'Rgba32f' : VK_FORMAT_R32G32B32A32_SFLOAT,
+        'Rgba32ui' : VK_FORMAT_R32G32B32A32_UINT,
         'Rgba16f' : VK_FORMAT_R16G16B16A16_SFLOAT,
+        'R32f' : VK_FORMAT_R32_SFLOAT,
         'Rgba8' : VK_FORMAT_R8G8B8A8_UNORM,
         # TODO map more
     }
@@ -188,6 +195,7 @@ class SpirvNode:
 	def __init__(self):
 		self.descriptor_set = None
 		self.binding = None
+		self.non_readable = False
 		self.name = None
 		self.parent_type_node = None
 		self.type = None
@@ -272,6 +280,8 @@ def spvOpDecorate(ctx, args):
 		node.descriptor_set = args[2]
 	elif decor == spv['Decoration']['Binding']:
 		node.binding = args[2]
+	elif decor == spv['Decoration']['NonReadable']:
+		node.non_readable = True
 	#else:
 		#print('Decor ', id, decor)
 
@@ -419,20 +429,17 @@ class NameIndex:
 class Resources:
 	def __init__(self):
 		self.__storage = NameIndex()
-		self.__map = None
 
 	def getIndex(self, name, node, dependency = None):
 		index = self.__storage.getIndex(name)
 
 		if index >= 0:
 			res = self.__storage.getByIndex(index)
-			res.checkSameTypeNode(node)
+			if node is not None:
+				res.checkSameTypeNode(node)
 			return index
 
 		return self.__storage.put(name, self.Resource(name, node, dependency))
-
-	def getMappedIndex(self, index):
-		return self.__map.get(index, index)
 
 	def getByIndex(self, index):
 		return self.__storage.getByIndex(index)
@@ -441,42 +448,8 @@ class Resources:
 		index = self.__storage.getIndex(name)
 		return self.__storage.getByIndex(index)
 
-	def __sortDependencies(self):
-		# We should sort only once at export time
-		assert(not self.__map)
-		self.__map = dict()
-
-		# We need to make sure that all the images that are referenced by their prev_ counterparts
-		# have been created (i.e. listed in resources) earlier than all the referencees
-		for i, r in enumerate(self.__storage):
-			dep = r.dependency
-			if not dep:
-				continue
-
-			# Cannot R/W the same resource
-			assert(dep != i)
-
-			# Check that their formats are congruent
-			depr = self.__storage.getByIndex(dep)
-			if depr.type != r.type:
-				raise Exception('Conflicting types for resource %s (%s) and %s (%s)' % (depr.name, depr.type, r.name, r.type))
-
-			if dep < i:
-				continue
-
-			# It is an error to have multiple entries for the same pair
-			assert(i not in self.__map)
-			assert(dep not in self.__map)
-
-			# Just swap their externally-referenced indexes, don't swap entries in the array itself
-			# This should be enough so that the writer index is less than the reader one
-			self.__map[i] = dep
-			self.__map[dep] = i
-			r.dependency = i
-
-	def serialize(self, out):
-		self.__sortDependencies()
-		self.__storage.serialize(out)
+	def planImages(self, pipelines, config):
+		return ImagePlan(list(self.__storage), pipelines, config, TypeInfo.TYPE_STORAGE_IMAGE)
 
 	class Resource:
 		def __init__(self, name, node, dependency = None):
@@ -492,12 +465,6 @@ class Resources:
 
 			if self.type != node.getType():
 				raise Exception('Conflicting types for resource "%s": %s != %s' % (self.name, self.type, type))
-
-		def serialize(self, out):
-			out.writeString(self.name)
-			self.type.serialize(out)
-			if self.type.is_image:
-				out.writeU32((self.dependency + 1) if self.dependency is not None else 0)
 
 resources = Resources()
 
@@ -523,9 +490,11 @@ class Binding:
 	# TODO same values for meatpipe.c too
 	WRITE_BIT = 0x80000000
 	CREATE_BIT = 0x40000000
+	READ_WRITE_BIT = 0x20000000
 
 	def __init__(self, node):
 		self.write = node.name.startswith('out_')
+		self.read_write = self.write and not node.non_readable and node.getType().type == TypeInfo.TYPE_STORAGE_IMAGE
 		self.create = self.write
 		self.index = node.binding
 		self.descriptor_set = node.descriptor_set
@@ -535,6 +504,8 @@ class Binding:
 		prev_resource_index = resources.getIndex(prev_name, None) if prev_name else None
 
 		resource_name = removeprefix(node.name, 'out_') if self.write else node.name
+		if not self.write and prev_name is None:
+			resource_name = input_aliases.get(resource_name, resource_name)
 		self.__resource_index = resources.getIndex(resource_name, node, prev_resource_index)
 
 		if prev_resource_index is not None:
@@ -574,14 +545,16 @@ class Binding:
 	def getResource(self):
 		return resources.getByIndex(self.__resource_index)
 
-	def serialize(self, out):
+	def serialize(self, out, plan, pass_index):
 		header = (self.descriptor_set << 8) | self.index
 		if self.write:
 			header |= Binding.WRITE_BIT
 		if self.create:
 			header |= Binding.CREATE_BIT
+		if self.read_write:
+			header |= Binding.READ_WRITE_BIT
 		out.writeU32(header)
-		out.writeU32(resources.getMappedIndex(self.__resource_index))
+		out.writeU32(plan.binding_index(self.__resource_index, pass_index))
 		out.writeU32(self.stages)
 
 class Shader:
@@ -678,6 +651,7 @@ class Pipeline:
 	def __init__(self, name, type_id):
 		self.name = name
 		self.type = type_id
+		self.extent = FULL_FRAME
 		self.__shaders = []
 		self.__sorted_bindings = None
 
@@ -695,6 +669,7 @@ class Pipeline:
 					bindings[addr] = copy.deepcopy(binding)
 
 				bindings[addr].stages |= stage
+				bindings[addr].read_write |= binding.read_write
 		return bindings
 
 	def bindings(self):
@@ -703,14 +678,15 @@ class Pipeline:
 
 		return self.__sorted_bindings
 
-	def serialize(self, out):
-		#print(self.name)
-		#for binding in bindings:
-		#print(f"  ds={binding.descriptor_set}, b={binding.index}, stages={binding.stages:#x}, write={binding.write}")
-
+	def serialize(self, out, plan, pass_index):
 		out.writeU32(self.type)
 		out.writeString(self.name)
-		out.writeArray(self.bindings())
+		self.extent.serialize(out)
+		plan.serialize_copies(out, pass_index)
+		bindings = self.bindings()
+		out.writeU32(len(bindings))
+		for binding in bindings:
+			binding.serialize(out, plan, pass_index)
 
 class PipelineRayTracing(Pipeline):
 	__hit2stage = {
@@ -723,8 +699,8 @@ class PipelineRayTracing(Pipeline):
 		self.miss = [] if not 'miss' in desc else [self.addShader(s, Binding.STAGE_MISS_BIT_KHR) for s in desc['miss']]
 		self.hit = [] if not 'hit' in desc else [self.__loadHit(hit) for hit in desc['hit']]
 
-	def serialize(self, out):
-		super().serialize(out)
+	def serialize(self, out, plan, pass_index):
+		super().serialize(out, plan, pass_index)
 		out.writeU32(shaders.getIndex(self.rgen))
 		out.writeArray([shaders.getIndex(s) for s in self.miss])
 
@@ -744,8 +720,8 @@ class PipelineCompute(Pipeline):
 		super().__init__(name, PIPELINE_COMPUTE)
 		self.comp = self.addShader(desc['comp'], Binding.STAGE_COMPUTE_BIT)
 
-	def serialize(self, out):
-		super().serialize(out)
+	def serialize(self, out, plan, pass_index):
+		super().serialize(out, plan, pass_index)
 		out.writeU32(shaders.getIndex(self.comp))
 
 def parsePipeline(pipelines_desc, name, desc):
@@ -774,33 +750,50 @@ def fillResourceProducers(pipelines):
 def loadPipelines():
 	pipelines = NameIndex()
 	pipelines_desc = prepareJSON(args.pipelines)
+	config = ImageConfig(pipelines_desc.pop('$images', {}))
+	variants = pipelines_desc.pop('$variants', {})
+	variant = args.variant or next(iter(variants), None)
+	aliases = variants[variant].get('aliases', {}) if variant is not None else {}
 	for k, v in pipelines_desc.items():
-		if 'template' in v and v['template']:
+		bypass = v.get('bypass', [])
+		if isinstance(bypass, str):
+			bypass = [bypass]
+		if v.get('template') or (variant is not None and variant in bypass):
 			continue
-		pipelines.put(k, parsePipeline(pipelines_desc, k, v))
+		pipeline = parsePipeline(pipelines_desc, k, v)
+		if 'dispatch' in v:
+			pipeline.extent = config.extents[v['dispatch']]
+		pipelines.put(k, pipeline)
 
 	# FIXME: currently doesn't work due to denoiser reusing shX_ping/pong resources inbetween passes
 	# FIXME: blocked by https://github.com/w23/xash3d-fwgs/issues/774
 	#fillResourceProducers(pipelines)
 
-	return pipelines
+	return pipelines, config, aliases
 
-def writeOutput(file, pipelines):
-	MAGIC = bytearray([ord(c) for c in 'MEAT'])
+def writeOutput(file, pipelines, plan):
 	out = Serializer(file)
-	out.write(MAGIC)
-	resources.serialize(out)
+	out.write(b'MEA3')
+	plan.serialize(out)
 	shaders.serialize(out)
-	pipelines.serialize(out)
+	passes = list(pipelines)
+	out.writeU32(len(passes))
+	for index, pipeline in enumerate(passes):
+		pipeline.serialize(out, plan, index)
 
-pipelines = loadPipelines()
+pipelines, image_config, input_aliases = loadPipelines()
 
 if args.depend:
 	json.dump([os.path.relpath(file) for file in shaders.getAllFiles()], args.depend)
 
-if args.output:
+if args.output or args.image_stats:
 	shaders.parse()
-	writeOutput(args.output, pipelines)
+	plan = resources.planImages(pipelines, image_config)
+	if args.output:
+		writeOutput(args.output, pipelines, plan)
+if args.image_stats:
+	print(f'Storage images: {plan.logical_images} logical, {plan.physical_images} physical '
+	      f'({plan.logical_images - plan.physical_images} saved by pooling)')
 
 # TODO make an integration test for this
 if args.dot:

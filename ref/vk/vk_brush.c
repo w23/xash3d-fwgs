@@ -1,6 +1,9 @@
 #include "vk_brush.h"
+#include "pmove.h"
 
+#include "camera.h"
 #include "vk_core.h"
+#include "vk_cvar.h"
 #include "vk_math.h"
 #include "r_textures.h"
 #include "vk_lightmap.h"
@@ -8,11 +11,14 @@
 #include "vk_geometry.h"
 #include "vk_light.h"
 #include "vk_mapents.h"
+#include "brush_smoothing.h"
 #include "r_decals.h"
 #include "r_speeds.h"
 #include "vk_logs.h"
 #include "std/profiler.h"
 #include "std/arrays.h"
+#include "vulkan/VResource.h"
+#include "vulkan/VBarrier.h"
 
 #include <math.h>
 #include <memory.h>
@@ -121,6 +127,8 @@ static struct {
 
 		int vertices_capacity;
 		conn_vertex_t *vertices;
+		int *material_offsets;
+		vec3_t *material_normals;
 	} conn;
 } g_brush;
 
@@ -156,6 +164,12 @@ qboolean R_BrushInit( void )
 void R_BrushShutdown( void ) {
 	if (g_brush.conn.edges)
 		Mem_Free(g_brush.conn.edges);
+	if (g_brush.conn.vertices)
+		Mem_Free(g_brush.conn.vertices);
+	if (g_brush.conn.material_offsets)
+		Mem_Free(g_brush.conn.material_offsets);
+	if (g_brush.conn.material_normals)
+		Mem_Free(g_brush.conn.material_normals);
 }
 
 // speed up sin calculations
@@ -179,6 +193,7 @@ typedef struct {
 	float prev_time;
 	float wave_height;
 	msurface_t *warp;
+	qboolean reverse;
 
 	vk_vertex_t *dst_vertices;
 	uint16_t *dst_indices;
@@ -226,7 +241,7 @@ static qboolean tesselationHasSameOrientation( const msurface_t *surf, qboolean 
 
 static void brushComputeWaterPolys( compute_water_polys_t args ) {
 	const float time = gp_cl->time;
-	const qboolean reverse = false;//!tesselationHasSameOrientation( args.warp, args.debug );
+	const qboolean reverse = args.reverse;
 
 #define MAX_WATER_VERTICES 16
 	vk_vertex_t poly_vertices[MAX_WATER_VERTICES];
@@ -234,9 +249,6 @@ static void brushComputeWaterPolys( compute_water_polys_t args ) {
 	// FIXME unused? const qboolean useQuads = FBitSet( warp->flags, SURF_DRAWTURB_QUADS );
 
 	ASSERT(args.warp->polys);
-
-	// reset fog color for nonlightmapped water
-	// FIXME VK GL_ResetFogColor();
 
 	int vertices = 0;
 	int indices = 0;
@@ -322,6 +334,7 @@ static void brushComputeWaterPolys( compute_water_polys_t args ) {
 			poly_vertices[i].tangent[0] = 0;
 			poly_vertices[i].tangent[1] = 0;
 			poly_vertices[i].tangent[2] = 0;
+			poly_vertices[i].tangent[3] = 1.f;
 
 			if (i > 1) {
 				vec3_t e0, e1, normal, tangent;
@@ -384,8 +397,6 @@ static void brushComputeWaterPolys( compute_water_polys_t args ) {
 		memcpy(args.dst_vertices + vertices, poly_vertices, sizeof(vk_vertex_t) * p->numverts);
 		vertices += p->numverts;
 	}
-
-	// FIXME VK GL_SetupFogColorForSurfaces();
 
 	// Render
 	const int tex_id = args.warp->texinfo->texture->gl_texturenum;
@@ -461,6 +472,7 @@ typedef struct {
 	r_brush_water_model_t *wmodel;
 	vk_render_geometry_t *geometries;
 	float prev_time;
+	const matrix4x4 *transform;
 	qboolean is_creating;
 
 	vk_brush_model_t *bmodel;
@@ -473,6 +485,14 @@ static void fillWaterSurfaces( fill_water_surfaces_args_t args ) {
 	ASSERT(args.wmodel->surfaces_count > 0);
 
 	const float wave_height = (!args.ent) ? 0.f : args.ent->curstate.scale;
+
+	// GL's R_RenderBrushPoly passes CULL_BACKSIDE to EmitWaterPolys, which
+	// reverses the vertex order so water can be seen from either side.
+	// Do the same for rasterization; RT needs stable winding for medium transitions.
+	const qboolean face_camera = !args.is_creating && !CVAR_TO_BOOL(rt_enable);
+	vec3_t modelorg;
+	if (face_camera)
+		Matrix4x4_VectorITransform(*args.transform, g_camera.vieworg, modelorg);
 
 	const r_geometry_range_lock_t geom_lock = R_GeometryRangeLock(&args.wmodel->geometry);
 
@@ -502,11 +522,22 @@ static void fillWaterSurfaces( fill_water_surfaces_args_t args ) {
 			});
 		}
 
+		// A hack that allows one-sided water to be rendered from both sides;
+		// the logic is similar to GL rendering, but specific to Vulkan.
+		qboolean reverse_winding = false;
+		if (face_camera) {
+			float dist = PlaneDiff(modelorg, warp->plane);
+			if (FBitSet(warp->flags, SURF_PLANEBACK))
+				dist = -dist;
+			reverse_winding = dist < 0.f;
+		}
+
 		int vertices = 0, indices = 0;
 		brushComputeWaterPolys((compute_water_polys_t){
 			.prev_time = args.prev_time,
 			.wave_height = wave_height,
 			.warp = warp,
+			.reverse = reverse_winding,
 
 			.dst_vertices = geom_lock.vertices + vertices_offset,
 			.dst_indices = geom_lock.indices + indices_offset,
@@ -602,16 +633,12 @@ static brush_surface_type_e getSurfaceType( const msurface_t *surf, int i, qbool
 		if (!surf->polys)
 			return BrushSurface_Hidden;
 
-		// Water surfaces come in pairs: regular front and the opposite back
-		// This makes ray tracing unhappy as there are coplanar surfaces.
-		// We'd want to turn of the back surface, but SURF_PLANEBACK is not really congruent with
-		// the logical direction of the surface, it just means that glpolys have been produced in
-		// an opposite winding order.
-		// SURF_UNDERWATER seems to be the right flag: it does seem to signal that the surface is
-		// lookint "out" from the water, directed towards "air".
+		// BSP liquid boundaries can contain coincident faces with opposite winding.
+		// Keep the air-facing copy only; the tessellator emits just that winding.
+		// Ray queries can hit this one copy from either side for physical entry/exit.
+		// Do not use SURF_PLANEBACK: it describes plane-relative winding, not duplication.
 		if (surf->flags & SURF_UNDERWATER)
 			return BrushSurface_Hidden;
-		//}
 
 		// Worldmodel doesn't distinguish between !=PLANE_Z sides and not sides.
 		// All water surfaces should be present for worldmodel
@@ -752,6 +779,7 @@ static void brushDrawWater(r_brush_water_model_t *wmodel, const cl_entity_t *ent
 		.wmodel = wmodel,
 		.geometries = wmodel->render_model.geometries,
 		.prev_time = prev_time,
+		.transform = (const matrix4x4*)transform,
 		.is_creating = false,
 	});
 
@@ -760,12 +788,17 @@ static void brushDrawWater(r_brush_water_model_t *wmodel, const cl_entity_t *ent
 		return;
 	}
 
-	const material_mode_e material_mode = brushMaterialModeForRenderType(render_type);
+	vec4_t water_color;
+	Vector4Copy(color, water_color);
+	if (ent->model == WORLDMODEL)
+		water_color[3] *= bound(0.f, MOVEVARS->wateralpha, 1.f);
+
+	const material_mode_e material_mode = kMaterialMode_Translucent;
 	R_RenderModelDraw(&wmodel->render_model, (r_model_draw_t){
 		.render_type = render_type,
 		.material_mode = material_mode,
 		.material_flags = kMaterialFlag_DontCastShadow_Bit,
-		.color = (const vec4_t*)color,
+		.color = (const vec4_t*)water_color,
 		.transform = (const matrix4x4*)transform,
 		.prev_transform = (const matrix4x4*)prev_transform,
 		.override = {
@@ -863,6 +896,21 @@ const texture_t *R_TextureAnimation( const cl_entity_t *ent, const msurface_t *s
 	}
 
 	return base;
+}
+
+qboolean R_BrushModelHasRefraction( const model_t *mod ) {
+	const vk_brush_model_t *bmodel = mod->cache.data;
+	if (!vk_core.rtx || !bmodel)
+		return false;
+
+	const vk_render_model_t *models[] = {
+		&bmodel->render_model, &bmodel->water.render_model, &bmodel->water_sides.render_model,
+	};
+	for (int i = 0; i < COUNTOF(models); ++i)
+		for (int j = 0; j < models[i]->num_geometries; ++j)
+			if (models[i]->geometries[j].material.refraction_ior > 0.f)
+				return true;
+	return false;
 }
 
 void R_BrushModelDraw( const cl_entity_t *ent, int render_mode, float blend, const matrix4x4 in_transform ) {
@@ -1076,10 +1124,6 @@ static model_sizes_t computeSizes( const model_t *mod, qboolean is_worldmodel ) 
 			break;
 		case BrushSurface_Sky:
 			sizes.sky_surfaces_count++;
-
-			// Do not count towards surfaces that we'll load (still need to count if for the purpose of loading skybox)
-			if (g_map_entities.remove_all_sky_surfaces)
-				continue;
 			break;
 		case BrushSurface_Regular:
 			break;
@@ -1117,6 +1161,32 @@ typedef struct {
 	qboolean is_worldmodel;
 	qboolean is_static;
 } fill_geometries_args_t;
+
+static const xvk_mapent_func_any_t *getModelFuncAnyPatch(const model_t *mod);
+
+// Share material resolution with CPU smoothing, including surface/entity overrides.
+static r_vk_material_t brushSurfaceMaterial(const model_t *mod, int surface_index,
+	const xvk_mapent_func_any_t *entity_patch, qboolean *white) {
+	const int tex_id = mod->surfaces[surface_index].texinfo->texture->gl_texturenum;
+	const xvk_patch_surface_t *psurf = R_VkPatchGetSurface(surface_index);
+	if (white) *white = false;
+	if (psurf && (psurf->flags & Patch_Surface_Material))
+		return R_VkMaterialGetForRef(psurf->material_ref);
+	if (entity_patch) {
+		for (int i = 0; i < entity_patch->matmap_count; ++i)
+			if (entity_patch->matmap[i].from_tex == tex_id)
+				return R_VkMaterialGetForRef(entity_patch->matmap[i].to_mat);
+		if (entity_patch->rendermode > 0) {
+			r_vk_material_t material;
+			if (R_VkMaterialGetEx(tex_id, entity_patch->rendermode, &material)) return material;
+			if (entity_patch->rendermode == kRenderTransColor) {
+				if (white) *white = true;
+				return R_VkMaterialGetForTexture(tglob.whiteTexture);
+			}
+		}
+	}
+	return R_VkMaterialGetForTexture(tex_id);
+}
 
 static void getSurfaceNormal( const msurface_t *surf, vec3_t out_normal) {
 	if( FBitSet( surf->flags, SURF_PLANEBACK ))
@@ -1357,6 +1427,87 @@ static const xvk_mapent_func_any_t *getModelFuncAnyPatch( const model_t *const m
 	return NULL;
 }
 
+typedef struct {
+	const model_t *mod;
+	const r_vk_material_t *materials;
+} brush_smooth_context_t;
+
+static int allowMaterialSmoothLink(void *context, int a, int b) {
+	const brush_smooth_context_t *ctx = context;
+	const int sa = ctx->mod->firstmodelsurface+a, sb = ctx->mod->firstmodelsurface+b;
+	for (int i = 0; i < g_map_entities.smoothing.excluded_pairs_count; i += 2) {
+		const int x = g_map_entities.smoothing.excluded_pairs[i], y = g_map_entities.smoothing.excluded_pairs[i+1];
+		if ((x == sa && y == sb) || (x == sb && y == sa)) return false;
+	}
+	// Match the existing precedence: explicit groups can override single-face exclusions.
+	for (int i = 0; i < g_map_entities.smoothing.groups_count; ++i) {
+		const xvk_smoothing_group_t *group = g_map_entities.smoothing.groups+i;
+		int found = 0;
+		for (int j = 0; j < group->count; ++j) {
+			if (group->surfaces[j] == sa) found |= 1;
+			if (group->surfaces[j] == sb) found |= 2;
+		}
+		if (found == 3) return true;
+	}
+	for (int i = 0; i < g_map_entities.smoothing.excluded_count; ++i)
+		if (g_map_entities.smoothing.excluded[i] == sa || g_map_entities.smoothing.excluded[i] == sb) return false;
+	if (ctx->materials[a].smooth_unlimited && ctx->materials[b].smooth_unlimited) return true;
+	vec3_t na, nb;
+	getSurfaceNormal(ctx->mod->surfaces+sa,na);
+	getSurfaceNormal(ctx->mod->surfaces+sb,nb);
+	return DotProduct(na,nb) >= g_map_entities.smoothing.threshold;
+}
+
+static qboolean prepareMaterialSmoothNormals(const model_t *mod, qboolean is_worldmodel,
+	const xvk_mapent_func_any_t *entity_patch) {
+	if (g_brush.conn.material_offsets) Mem_Free(g_brush.conn.material_offsets);
+	if (g_brush.conn.material_normals) Mem_Free(g_brush.conn.material_normals);
+	g_brush.conn.material_offsets = NULL;
+	g_brush.conn.material_normals = NULL;
+	const int count = mod->nummodelsurfaces;
+	if (!count) return true;
+	r_vk_material_t *materials = Mem_Calloc(vk_core.pool,sizeof(*materials)*count);
+	brush_smooth_face_t *faces = Mem_Calloc(vk_core.pool,sizeof(*faces)*count);
+	int corners = 0;
+	for (int i = 0; i < count; ++i) {
+		const int si = mod->firstmodelsurface+i;
+		const msurface_t *surf = mod->surfaces+si;
+		materials[i] = brushSurfaceMaterial(mod,si,entity_patch,NULL);
+		const brush_surface_type_e type = getSurfaceType(surf,si,is_worldmodel);
+		if (materials[i].smooth_group == 0 || (type != BrushSurface_Regular && type != BrushSurface_Animated)) continue;
+		faces[i].first = corners;
+		faces[i].count = surf->numedges;
+		faces[i].group = materials[i].smooth_group;
+		faces[i].area_power = materials[i].smooth_area_power;
+		getSurfaceNormal(surf,faces[i].normal);
+		corners += surf->numedges;
+	}
+	qboolean ok = true;
+	if (corners) {
+		vec3_t *positions = Mem_Calloc(vk_core.pool,sizeof(*positions)*corners);
+		g_brush.conn.material_offsets = Mem_Calloc(vk_core.pool,sizeof(int)*count);
+		g_brush.conn.material_normals = Mem_Calloc(vk_core.pool,sizeof(vec3_t)*corners);
+		for (int i = 0; i < count; ++i) {
+			g_brush.conn.material_offsets[i] = faces[i].group ? faces[i].first : -1;
+			const msurface_t *surf = mod->surfaces+mod->firstmodelsurface+i;
+			for (int j = 0; j < faces[i].count; ++j) {
+				const int directed = mod->surfedges[surf->firstedge+j];
+				const medge16_t *edge = mod->edges16+(directed >= 0 ? directed : -directed);
+				VectorCopy(mod->vertexes[edge->v[directed >= 0 ? 0 : 1]].position,positions[faces[i].first+j]);
+			}
+		}
+		brush_smooth_context_t context = {mod,materials};
+		ok = Brush_ComputeSmoothNormals(faces,count,positions,corners,g_brush.conn.material_normals,
+			allowMaterialSmoothLink,&context);
+		DEBUG("Material smoothing: model=%s corners=%d result=%d",mod->name,corners,ok);
+		Mem_Free(positions);
+		if (!ok) ERR("Cannot allocate material smoothing topology for %s",mod->name);
+	}
+	Mem_Free(materials);
+	Mem_Free(faces);
+	return ok;
+}
+
 static void surfaceHandleEmissive(SurfaceHandleEmissiveArgs args) {
 	VectorClear(args.model_geometry->emissive);
 
@@ -1454,6 +1605,7 @@ static qboolean fillBrushSurfaces(fill_geometries_args_t args) {
 	}
 
 	connectVertices(args.mod, entity_patch ? entity_patch->smooth_entire_model : false);
+	if (!prepareMaterialSmoothNormals(args.mod,args.is_worldmodel,entity_patch)) return false;
 
 	// Load sorted by gl_texturenum
 	// TODO this does not make that much sense in vulkan (can sort later)
@@ -1486,8 +1638,6 @@ static qboolean fillBrushSurfaces(fill_geometries_args_t args) {
 			case BrushSurface_Conveyor:
 				break;
 			case BrushSurface_Sky:
-				if (g_map_entities.remove_all_sky_surfaces)
-					continue;
 			case BrushSurface_Regular:
 				break;
 			}
@@ -1537,39 +1687,9 @@ static qboolean fillBrushSurfaces(fill_geometries_args_t args) {
 			}
 
 			model_geometry->ye_olde_texture = orig_tex_id;
-			qboolean material_assigned = false;
-
-			if (psurf && (psurf->flags & Patch_Surface_Material)) {
-				model_geometry->material = R_VkMaterialGetForRef(psurf->material_ref);
-				material_assigned = true;
-			}
-
-			if (!material_assigned && entity_patch) {
-				for (int i = 0; i < entity_patch->matmap_count; ++i) {
-					if (entity_patch->matmap[i].from_tex == orig_tex_id) {
-						model_geometry->material = R_VkMaterialGetForRef(entity_patch->matmap[i].to_mat);
-						DEBUG("  Assigning entity_patch/material[%d] for surf=%d to mat ref=%d",
-							i, surface_index, entity_patch->matmap[i].to_mat.index);
-						material_assigned = true;
-						break;
-					}
-				}
-
-				if (!material_assigned && entity_patch->rendermode > 0) {
-					material_assigned = R_VkMaterialGetEx(tex_id, entity_patch->rendermode, &model_geometry->material);
-					if (!material_assigned && entity_patch->rendermode == kRenderTransColor) {
-						// TransColor means ignore textures and draw just color
-						model_geometry->material = R_VkMaterialGetForTexture(tglob.whiteTexture);
-						model_geometry->ye_olde_texture = tglob.whiteTexture;
-						material_assigned = true;
-					}
-				}
-			}
-
-			if (!material_assigned) {
-				model_geometry->material = R_VkMaterialGetForTexture(tex_id);
-				material_assigned = true;
-			}
+			qboolean white_material;
+			model_geometry->material = brushSurfaceMaterial(args.mod,surface_index,entity_patch,&white_material);
+			if (white_material) model_geometry->ye_olde_texture = tglob.whiteTexture;
 
 			// Make sure animated textures undergo at least the first update
 			// To update emissive and other texture states
@@ -1586,6 +1706,9 @@ static qboolean fillBrushSurfaces(fill_geometries_args_t args) {
 
 			model_geometry->index_offset = index_offset;
 
+			// TODO: draw skybox on sky surfaces at RT renderer and remove this hack
+			model_geometry->ray_tracing_hidden = type == BrushSurface_Sky && g_map_entities.remove_all_sky_surfaces;
+			
 			if ( type == BrushSurface_Sky ) {
 				model_geometry->material.tex_base_color = TEX_BASE_SKYBOX;
 				model_geometry->ye_olde_texture = TEX_BASE_SKYBOX;
@@ -1642,13 +1765,12 @@ static qboolean fillBrushSurfaces(fill_geometries_args_t args) {
 					VectorCopy(svec, tangent);
 					VectorNormalize(tangent);
 
-					// "Inverted" texture mapping should not lead to inverted tangent/normal map
-					// Make sure that orientation is preserved.
+					// Keep T along +U. Mirrored UVs change the sign of B, not T.
+					// Normal-map +Y follows -V in the existing brush convention.
 					{
-						vec4_t stnorm;
+						vec3_t stnorm;
 						CrossProduct(tvec, svec, stnorm);
-						if (DotProduct(stnorm, surf_normal) < 0.)
-							VectorNegate(tangent, tangent);
+						vertex.tangent[3] = DotProduct(stnorm, surf_normal) < 0.f ? -1.f : 1.f;
 					}
 				}
 
@@ -1671,13 +1793,17 @@ static qboolean fillBrushSurfaces(fill_geometries_args_t args) {
 				}
 
 				// Compute smoothed normal if needed
-				if (!getSmoothedNormalFor(args.mod, vertex_index, surface_index, vertex.normal)) {
+				const int material_offset = g_brush.conn.material_offsets ?
+					g_brush.conn.material_offsets[surface_index-args.mod->firstmodelsurface] : -1;
+				if (material_offset >= 0) {
+					VectorCopy(g_brush.conn.material_normals[material_offset+k],vertex.normal);
+				} else if (!getSmoothedNormalFor(args.mod, vertex_index, surface_index, vertex.normal)) {
 					VectorCopy(surf_normal, vertex.normal);
 				}
 
 				{
 					const float normal_len2 = DotProduct(vertex.normal, vertex.normal);
-					if (normal_len2 < .9f) {
+					if (normal_len2 < 1e-12f || (material_offset < 0 && normal_len2 < .9f)) {
 						ERR("model=%s surf=%d vert=%d surf_normal=(%f, %f, %f) vertex.normal=(%f,%f,%f) INVALID len2=%f",
 							args.mod->name, surface_index, k,
 							surf_normal[0], surf_normal[1], surf_normal[2],
@@ -1833,6 +1959,179 @@ static qboolean createRenderModel( const model_t *mod, vk_brush_model_t *bmodel,
 	}
 
 	return true;
+}
+
+// All CPU light-cache preparation lives here. Positions and normals are
+// rasterized separately on the GPU by lc_gbuffer_raster.comp.
+enum {
+	LIGHTCACHE_ENTITY_STATIC = -2,
+	LIGHTCACHE_ENTITY_UNBOUND = -1,
+	LIGHTCACHE_SURFACE_TABLE_WIDTH = 512,
+	// Reserve the first texel for the surface count.
+	LIGHTCACHE_SURFACE_TABLE_HEIGHT = (MAX_MAP_FACES + 1 + LIGHTCACHE_SURFACE_TABLE_WIDTH - 1) / LIGHTCACHE_SURFACE_TABLE_WIDTH,
+};
+
+typedef struct {
+	int entity_index;
+	const xvk_mapent_func_any_t *patch;
+} lightcache_brush_binding_t;
+
+static struct {
+	rt_resource_dummy_t surface_resource;
+	r_vk_image_t surfaces;
+	vec4_t *surface_data;
+	vk_buffer_t transforms;
+	vk_resource_buffer_t *transform_resource;
+	lightcache_brush_binding_t bindings[MAX_MODELS];
+	int brush_count;
+} lc_brush;
+
+qboolean R_BrushPrepareLightcache(vk_combuf_t *combuf, qboolean reinitialize)
+{
+	const uint32_t surface_data_size = LIGHTCACHE_SURFACE_TABLE_WIDTH * LIGHTCACHE_SURFACE_TABLE_HEIGHT * sizeof(vec4_t);
+
+	// Register persistent inputs before loading the render graph. Their lifetime
+	// spans graph reloads; R_BrushLightcacheShutdown releases them at shutdown.
+	if (!lc_brush.surfaces.image) {
+		lc_brush.surfaces = R_VkImageCreate(&(r_vk_image_create_t){
+			.debug_name = "lc_brush_surfaces",
+			.width = LIGHTCACHE_SURFACE_TABLE_WIDTH,
+			.height = LIGHTCACHE_SURFACE_TABLE_HEIGHT,
+			.depth = 1, .mips = 1, .layers = 1,
+			.format = VK_FORMAT_R32G32B32A32_SFLOAT,
+			.tiling = VK_IMAGE_TILING_OPTIMAL,
+			.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+		});
+		lc_brush.surface_data = Mem_Calloc(vk_core.pool, surface_data_size);
+		R_VkResourceDummyInit(&lc_brush.surface_resource, "lc_brush_surfaces", VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+			(vk_descriptor_value_t){.image = {
+				.imageView = lc_brush.surfaces.view,
+				.imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+			}});
+		lc_brush.surface_resource.header.refcount = 1;
+		ASSERT(R_VkResourceRegister(&lc_brush.surface_resource.header));
+
+		if (!VK_BufferCreate("lc_brush_transforms", &lc_brush.transforms, MAX_MODELS * sizeof(matrix3x4),
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+			gEngine.Host_Error("Cannot allocate light cache brush transforms\n");
+		}
+		lc_brush.transform_resource = R_VkBufferRegisterAsResource((r_vkbuffer_register_as_resource_t){
+			.name = "lc_brush_transforms", .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			.buffer = &lc_brush.transforms, .size = lc_brush.transforms.size,
+			.producer = lc_brush.surface_resource.header.producer,
+		});
+		reinitialize = true;
+	}
+	if (!combuf) return reinitialize;
+
+	// Level data: stable brush IDs, entity bindings and surface geometry ranges.
+	// Re-upload only when the G-buffer must be initialized.
+	const int brush_count = g_brush.models_count;
+	const qboolean rebuild_surfaces = reinitialize || lc_brush.brush_count != brush_count;
+	if (rebuild_surfaces) {
+		uint32_t surface_count = 0;
+		for (int brush_id = 0; brush_id < brush_count; ++brush_id) {
+			const vk_brush_model_t *brush = g_brush.models[brush_id];
+			const model_t *model = brush->engine_model;
+			lightcache_brush_binding_t *binding = lc_brush.bindings + brush_id;
+			binding->patch = getModelFuncAnyPatch(model);
+			const qboolean has_fixed_transform = model == WORLDMODEL ||
+				(binding->patch && binding->patch->origin_patched);
+			binding->entity_index = has_fixed_transform ? LIGHTCACHE_ENTITY_STATIC : LIGHTCACHE_ENTITY_UNBOUND;
+			if (!model->lightdata) continue;
+
+			for (int geometry_index = 0; geometry_index < brush->render_model.num_geometries; ++geometry_index) {
+				const vk_render_geometry_t *geometry = brush->render_model.geometries + geometry_index;
+				const msurface_t *surface = geometry->surf_deprecate;
+				if (!surface || surface->lightmaptexturenum != 0 || FBitSet(surface->flags, SURF_DRAWTILED) ||
+					geometry->element_count < 3) continue;
+				if (surface_count >= MAX_MAP_FACES) {
+					gEngine.Host_Error("Too many light cache surfaces\n");
+				}
+				// RGBA32F stores numeric offsets, so each integer must be exact in float32.
+				ASSERT(geometry->vertex_offset >= 0 && geometry->vertex_offset < (1 << 24));
+				ASSERT(geometry->index_offset >= 0 && geometry->index_offset < (1 << 24));
+				ASSERT(geometry->element_count < (1u << 24));
+				vec4_t *record = lc_brush.surface_data + 1 + surface_count;
+				Vector4Set(*record, geometry->vertex_offset, geometry->index_offset, geometry->element_count, brush_id);
+				++surface_count;
+			}
+		}
+		Vector4Set(lc_brush.surface_data[0], surface_count, 0, 0, 0);
+		lc_brush.brush_count = brush_count;
+
+		Barrier before_upload = barrierMake(VK_PIPELINE_STAGE_2_TRANSFER_BIT);
+		barrierAddImage(&before_upload, (r_vkcombuf_barrier_image_t){
+			.image = &lc_brush.surfaces, .layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+			.access = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+		});
+		barrierCommit(&before_upload, combuf);
+		R_VkImageUploadBegin(&lc_brush.surfaces);
+		R_VkImageUploadSlice(&lc_brush.surfaces, 0, 0, surface_data_size, lc_brush.surface_data);
+		R_VkImageUploadEnd(&lc_brush.surfaces);
+		R_VkImageUploadCommit(combuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+
+		Barrier after_upload = barrierMake(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+		barrierAddImage(&after_upload, (r_vkcombuf_barrier_image_t){
+			.image = &lc_brush.surfaces, .layout = VK_IMAGE_LAYOUT_GENERAL,
+			.access = VK_ACCESS_2_SHADER_READ_BIT,
+		});
+		barrierCommit(&after_upload, combuf);
+	}
+
+	// Frame data: write one affine transform per brush directly into staging,
+	// including brushes absent from the current draw/TLAS list.
+	if (!brush_count) return rebuild_surfaces;
+	const uint32_t transform_size = brush_count * sizeof(matrix3x4);
+	const vk_buffer_locked_t transform_lock = R_VkBufferLock(&lc_brush.transforms,
+		(vk_buffer_lock_t){.offset = 0, .size = transform_size});
+	ASSERT(transform_lock.ptr);
+	matrix3x4 *const transforms = transform_lock.ptr;
+	for (int brush_id = 0; brush_id < brush_count; ++brush_id) {
+		const model_t *model = g_brush.models[brush_id]->engine_model;
+		lightcache_brush_binding_t *binding = lc_brush.bindings + brush_id;
+
+		// Reuse the level binding. Retry only an unresolved or replaced entity.
+		if (binding->entity_index != LIGHTCACHE_ENTITY_STATIC && globals.entities) {
+			const int entity_index = binding->entity_index;
+			const qboolean entity_is_bound = entity_index >= 0 && (uint32_t)entity_index < globals.max_entities &&
+				globals.entities[entity_index].model == model;
+			if (!entity_is_bound) {
+				binding->entity_index = LIGHTCACHE_ENTITY_UNBOUND;
+				for (uint32_t entity_id = 1; entity_id < globals.max_entities; ++entity_id) {
+					if (globals.entities[entity_id].model == model) {
+						binding->entity_index = (int)entity_id;
+						break;
+					}
+				}
+			}
+		}
+
+		matrix4x4 transform;
+		Matrix4x4_LoadIdentity(transform);
+		if (binding->patch && binding->patch->origin_patched) {
+			for (int axis = 0; axis < 3; ++axis) transform[axis][3] = binding->patch->origin[axis];
+		} else if (globals.entities && binding->entity_index >= 0) {
+			const cl_entity_t *entity = globals.entities + binding->entity_index;
+			Matrix4x4_CreateFromEntity(transform, entity->angles, entity->origin, 1.0f);
+		}
+		memcpy(transforms[brush_id], transform, sizeof(matrix3x4));
+	}
+	R_VkBufferUnlock(transform_lock);
+	R_VkBufferStagingCommit(&lc_brush.transforms, combuf);
+	return rebuild_surfaces;
+}
+
+void R_BrushLightcacheShutdown(void)
+{
+	lc_brush.surface_resource.header.refcount = 0;
+	if (lc_brush.transform_resource) lc_brush.transform_resource->header.refcount = 0;
+	R_VkResourcesCleanup();
+	if (lc_brush.surfaces.image) R_VkImageDestroy(&lc_brush.surfaces);
+	VK_BufferDestroy(&lc_brush.transforms);
+	if (lc_brush.surface_data) Mem_Free(lc_brush.surface_data);
+	if (lc_brush.transform_resource) Mem_Free(lc_brush.transform_resource);
+	memset(&lc_brush, 0, sizeof(lc_brush));
 }
 
 qboolean R_BrushModelLoad( model_t *mod, qboolean is_worldmodel ) {

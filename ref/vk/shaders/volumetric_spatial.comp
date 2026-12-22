@@ -1,0 +1,34 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba16f) uniform readonly image2D temporal_volume;
+layout(set = 0, binding = 2, rgba32f) uniform readonly image2D temporal_volume_guide;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D out_volume_filtered;
+#include "volumetric_medium.glsl"
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), res = volumeResolution();
+
+    if (any(greaterThanEqual(pixel, res))) {
+        return;
+    }
+    vec4 guide = imageLoad(temporal_volume_guide, pixel);
+    vec3 result = vec3(0);
+    float weights = 0.0;
+
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 p = clamp(pixel + ivec2(x, y), ivec2(0), res - 1);
+            float w = exp(-0.75 * float(x * x + y * y)) * volumeGuideWeight(guide, imageLoad(temporal_volume_guide, p));
+
+            result += imageLoad(temporal_volume, p).rgb * w;
+            weights += w;
+        }
+    }
+    imageStore(out_volume_filtered, pixel, vec4(result / max(weights, 1e-8), 0));
+}

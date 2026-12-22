@@ -13,6 +13,7 @@ static struct {
 
 	VkSwapchainKHR swapchain;
 	VkFormat image_format;
+	VkPresentModeKHR present_mode;
 	uint32_t num_images;
 	VkImage *images;
 	VkImageView *image_views;
@@ -25,6 +26,17 @@ static struct {
 
 	uint32_t recreate_requested;
 } g_swapchain = {0};
+
+static VkPresentModeKHR selectPresentMode( void ) {
+	if (gEngine.Sys_CheckParm("-vknovsync")) {
+		for (uint32_t i = 0; i < vk_core.surface.num_present_modes; ++i) {
+			if (vk_core.surface.present_modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR)
+				return VK_PRESENT_MODE_IMMEDIATE_KHR;
+		}
+		gEngine.Con_Printf(S_WARN "-vknovsync: IMMEDIATE present mode unavailable, using FIFO\n");
+	}
+	return VK_PRESENT_MODE_FIFO_KHR;
+}
 
 // TODO move to common
 static uint32_t clamp_u32(uint32_t v, uint32_t min, uint32_t max) {
@@ -106,9 +118,7 @@ static qboolean recreateSwapchainIfNeeded( qboolean force ) {
 			.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
 			.preTransform = surface_caps.currentTransform,
 			.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
-			.presentMode = VK_PRESENT_MODE_FIFO_KHR, // TODO caps, MAILBOX is better
-			//.presentMode = VK_PRESENT_MODE_MAILBOX_KHR, // TODO caps, MAILBOX is better
-			//.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR, // TODO caps, MAILBOX is better
+			.presentMode = g_swapchain.present_mode,
 			.clipped = VK_TRUE,
 			.oldSwapchain = g_swapchain.swapchain,
 			.minImageCount = surface_caps.minImageCount + 1,
@@ -117,9 +127,10 @@ static qboolean recreateSwapchainIfNeeded( qboolean force ) {
 		if (surface_caps.maxImageCount && surface_caps.maxImageCount < create_info.minImageCount)
 			create_info.minImageCount = surface_caps.maxImageCount;
 
-		gEngine.Con_Printf("Creating swapchain %dx%d min_count=%d (extent %dx%d)\n",
+		gEngine.Con_Printf("Creating swapchain %dx%d min_count=%d (extent %dx%d), present mode %s\n",
 			g_swapchain.width, g_swapchain.height, create_info.minImageCount,
-			surface_caps.currentExtent.width, surface_caps.currentExtent.height);
+			surface_caps.currentExtent.width, surface_caps.currentExtent.height,
+			R_VkPresentModeName(create_info.presentMode));
 
 		XVK_CHECK(vkCreateSwapchainKHR(vk_core.device, &create_info, NULL, &g_swapchain.swapchain));
 		if (create_info.oldSwapchain)
@@ -200,6 +211,7 @@ qboolean R_VkSwapchainInit( VkRenderPass render_pass, VkFormat depth_format ) {
 	//g_swapchain.image_format = VK_FORMAT_B8G8R8A8_SRGB;
 
 	g_swapchain.image_format = VK_FORMAT_B8G8R8A8_UNORM; // TODO get from surface_formats
+	g_swapchain.present_mode = selectPresentMode();
 	g_swapchain.render_pass = render_pass;
 	g_swapchain.depth_format = depth_format;
 
@@ -210,7 +222,7 @@ void R_VkSwapchainShutdown( void ) {
 	destroySwapchainAndFramebuffers( g_swapchain.swapchain );
 }
 
-r_vk_swapchain_framebuffer_t R_VkSwapchainAcquire(  VkSemaphore sem_image_available ) {
+r_vk_swapchain_framebuffer_t R_VkSwapchainAcquire( VkSemaphore sem_image_available, VkPipelineStageFlags acquire_stage ) {
 	APROF_SCOPE_DECLARE_BEGIN(function, __FUNCTION__);
 
 	r_vk_swapchain_framebuffer_t ret = {0};
@@ -288,11 +300,13 @@ r_vk_swapchain_framebuffer_t R_VkSwapchainAcquire(  VkSemaphore sem_image_availa
 			},
 			.read = {
 				.access = VK_ACCESS_2_NONE,
-				.stage = VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+				// Chain the acquire semaphore wait to the first image layout transition.
+				.stage = acquire_stage,
 			},
 		},
 	};
 	snprintf(ret.image.name, sizeof(ret.image.name), "framebuffer[%u]", ret.index);
+	ret.acquire_stage = acquire_stage;
 	ret.framebuffer = g_swapchain.framebuffers[ret.index];
 	ret.done = g_swapchain.present_sema[ret.index];
 

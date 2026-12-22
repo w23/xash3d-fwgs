@@ -1,0 +1,26 @@
+#version 460
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set=0,binding=1,rgba16f) uniform readonly image2D heitz_direct_diffuse;
+layout(set=0,binding=2,rgba16f) uniform readonly image2D heitz_direct_specular;
+layout(set=0,binding=3,rgba16f) uniform readonly image2D temporal_projected_diffuse;
+layout(set=0,binding=4,rgba16f) uniform readonly image2D temporal_projected_specular;
+layout(set=0,binding=20,rgba16f) uniform writeonly image2D out_restir_near_diffuse;
+layout(set=0,binding=21,rgba16f) uniform writeonly image2D out_restir_near_specular;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+
+    if (any(greaterThanEqual(p, ubo.ubo.res))) {
+        return;
+    }
+    bool projected = (ubo.ubo.renderer_flags & RENDERER_FLAG_PROJECTED_SAMPLING) != 0u;
+    vec3 d = projected ? imageLoad(temporal_projected_diffuse, p).rgb : imageLoad(heitz_direct_diffuse, p).rgb;
+    vec3 s = projected ? imageLoad(temporal_projected_specular, p).rgb : imageLoad(heitz_direct_specular, p).rgb;
+
+    imageStore(out_restir_near_diffuse, p, vec4(d, 0));
+    imageStore(out_restir_near_specular, p, vec4(s, 0));
+}

@@ -1,0 +1,42 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define GLSL
+#include "ray_interop.h"
+#undef GLSL
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform UBO { UniformBuffer ubo; } ubo;
+layout(set = 0, binding = 1, rgba32f) uniform readonly image2D position_t;
+layout(set = 0, binding = 2, rgba16f) uniform readonly image2D normals_gs;
+layout(set = 0, binding = 3, rgba32f) uniform readonly image2D geometry_prev_position;
+layout(set = 0, binding = 4, rgba32f) uniform readonly image2D prev_position_t;
+layout(set = 0, binding = 5, rgba16f) uniform readonly image2D prev_normals_gs;
+// XY stores bounce coordinates, ZW stores reflection coordinates. -1 means no history.
+layout(set = 0, binding = 6, rgba32f) uniform writeonly image2D out_lc_path_reproject_direct;
+
+#include "lc_path_reprojection.glsl"
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+
+    if (any(greaterThanEqual(pixel, ubo.ubo.res))) {
+        return;
+    }
+
+    ivec4 sources = ivec4(-1);
+    ivec2 source;
+    // Direct ReSTIR shares both donor channels even when indirect lobes are off.
+    bool restir = (ubo.ubo.renderer_flags & RENDERER_FLAG_RESTIR) != 0u;
+
+    if ((restir || (ubo.ubo.bounce_count != 0u && (ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_GI) == 0u)) &&
+        lcHistoryPixel(pixel, source)) {
+        sources.xy = source;
+    }
+    if ((restir || (ubo.ubo.renderer_flags & RENDERER_FLAG_DISABLE_REFLECTION) == 0u) &&
+        lcHistoryPixel(pixel, source)) {
+        sources.zw = source;
+    }
+
+    imageStore(out_lc_path_reproject_direct, pixel, vec4(sources));
+}

@@ -303,7 +303,10 @@ void R_BeginFrame( qboolean clearScene ) {
 	// see release() above
 	R_VkStagingFrameCompleted(frame->staging_frame_tag);
 
-	g_frame.current.framebuffer = R_VkSwapchainAcquire( frame->sem_framebuffer_ready );
+	// RT first writes the swapchain image with a blit or clear before the overlay pass.
+	const VkPipelineStageFlags acquire_stage = vk_frame.rtx_enabled
+		? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	g_frame.current.framebuffer = R_VkSwapchainAcquire( frame->sem_framebuffer_ready, acquire_stage );
 	vk_frame.width = g_frame.current.framebuffer.image.width;
 	vk_frame.height = g_frame.current.framebuffer.image.height;
 
@@ -435,7 +438,7 @@ static void submit( vk_combuf_t* combuf, qboolean wait, qboolean draw ) {
 
 		if (draw) {
 			BOUNDED_ARRAY_APPEND_ITEM(waitophores, frame->sem_framebuffer_ready);
-			BOUNDED_ARRAY_APPEND_ITEM(wait_stageflags, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+			BOUNDED_ARRAY_APPEND_ITEM(wait_stageflags, g_frame.current.framebuffer.acquire_stage);
 
 			BOUNDED_ARRAY_APPEND_ITEM(signalphores, g_frame.current.framebuffer.done);
 		}

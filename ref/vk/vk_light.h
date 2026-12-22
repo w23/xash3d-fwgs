@@ -21,6 +21,7 @@ void RT_LightsFrameBegin( void );
 qboolean RT_GetEmissiveForTexture( vec3_t out, int texture_id );
 
 int RT_LightCellIndex( const int light_cell[3] );
+float RT_LightsNearThreshold( void );
 
 struct cl_entity_s;
 void RT_LightAddFlashlight( const struct cl_entity_s *ent, qboolean local_player );

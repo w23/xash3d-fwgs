@@ -1,10 +1,12 @@
 #include "rt_kusochki.h"
 
 #include "vk_materials.h"
+#include "vk_textures.h"
 #include "vulkan/VResource.h"
 #include "vk_render.h" // vk_render_geometry_t
 #include "vulkan/VBuffer.h"
 #include "vk_logs.h"
+#include "rt_decals.h"
 
 #include "xash3d_mathlib.h" // VectorCopy, ...
 
@@ -26,6 +28,7 @@ static struct {
 
 void RT_KusochkiClear(void) {
 	R_DEBuffer_Init(&g_kusochki.alloc, MAX_KUSOCHKI / 2, MAX_KUSOCHKI / 2);
+	RT_DecalsClearKusochki();
 }
 
 void RT_KusochkiFlip(void) {
@@ -61,6 +64,7 @@ uint32_t RT_KusochkiAllocOnce(int count) {
 }
 
 void RT_KusochkiFree(const rt_kusochki_t *kusochki) {
+	RT_DecalsFreeKusochki(kusochki->offset, kusochki->count);
 	// TODO block alloc
 	PRINT_NOT_IMPLEMENTED();
 }
@@ -81,6 +85,11 @@ static void applyMaterialToKusok(vk_kusok_data_t* kusok, const vk_render_geometr
 	ASSERT(mat->tex_normalmap >= 0);
 	ASSERT(mat->tex_normalmap < MAX_TEXTURES);
 
+	ASSERT(mat->tex_ao >= 0);
+	ASSERT(mat->tex_ao < MAX_TEXTURES);
+	ASSERT(mat->tex_height >= 0);
+	ASSERT(mat->tex_height < MAX_TEXTURES);
+
 	// TODO split kusochki into static geometry data and potentially dynamic material data
 	// This data is static, should never change
 	kusok->vertex_offset = geom->vertex_offset;
@@ -92,11 +101,36 @@ static void applyMaterialToKusok(vk_kusok_data_t* kusok, const vk_render_geometr
 		.tex_roughness = mat->tex_roughness,
 		.tex_metalness = mat->tex_metalness,
 		.tex_normalmap = mat->tex_normalmap,
+		.tex_ao = mat->tex_ao,
+		.tex_height = mat->tex_height,
 
 		.roughness = mat->roughness,
 		.metalness = mat->metalness,
 		.normal_scale = mat->normal_scale,
+		.ao_strength = mat->ao_strength,
+		.ao_direct_strength = mat->ao_direct_strength,
+		.height_scale = mat->height_scale,
+		.height_center = mat->height_center,
+		.triplanar = { mat->triplanar ? 1.f : 0.f, mat->triplanar_size, mat->triplanar_blend, 0.f },
+		.refraction_ior = mat->refraction_ior,
+		.wave_scale = mat->wave_scale,
+		.wave_strength = mat->wave_strength,
+		.surface_flags = geom->surf_deprecate &&
+			(geom->surf_deprecate->flags & (SURF_DRAWTURB | SURF_DRAWTURB_QUADS)) ? SURFACE_FLAG_LIQUID : 0,
 	};
+
+	// Use the original liquid texture, even when a material replaces its base colour.
+	if( kusok->material.surface_flags & SURFACE_FLAG_LIQUID ) {
+		const msurface_t *surf = geom->surf_deprecate;
+		if( surf->texinfo && surf->texinfo->texture ) {
+			const vk_texture_t *tex = R_TextureGetByIndex( surf->texinfo->texture->gl_texturenum );
+			if( tex ) {
+				for( int i = 0; i < 3; ++i )
+					kusok->material.liquid_fog[i] = tex->fogParams[i] / 255.0f;
+				kusok->material.liquid_fog[3] = tex->fogParams[3] * 0.000025f;
+			}
+		}
+	}
 
 	// TODO emissive is potentially "dynamic", not tied to the material directly, as it is specified per-surface in rad files
 	VectorCopy(geom->emissive, kusok->emissive);
@@ -128,6 +162,7 @@ qboolean RT_KusochkiUpload(uint32_t kusochki_offset, const struct vk_render_geom
 		const vk_render_geometry_t *geom = geoms + i;
 		applyMaterialToKusok(p + i, geom, override_material, override_colors ? override_colors[i] : NULL);
 	}
+	RT_DecalsSetKusochki(kusochki_offset, geoms, geoms_count);
 
 	R_VkBufferUnlock(lock);
 	return true;
